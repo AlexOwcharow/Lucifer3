@@ -1,0 +1,920 @@
+import json
+from pathlib import Path
+
+from PySide6.QtCore import QLockFile, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QTabWidget,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
+
+from lucifer3.canvas import BoxCanvas
+from lucifer3.config import credentials, home
+from lucifer3.export import card_images, escaped, export_deck
+from lucifer3.jobs import JobManager
+from lucifer3.storage import Store, atomic_bytes
+
+STYLE = """
+QWidget {background:#171a24;color:#e8eaf3;font-family:-apple-system;font-size:13px;}
+QMainWindow {background:#171a24;}
+QLabel#brand {font-size:30px;font-weight:750;color:#ff7085;}
+QLabel#subtitle {color:#969db3;font-size:13px;}
+QLabel#status {color:#9ba6c3;padding:10px;background:#1d2130;border-radius:8px;}
+QPushButton {background:#2a3043;border:1px solid #3b435b;border-radius:7px;padding:9px 13px;}
+QPushButton:hover {background:#373f57;}
+QPushButton:disabled {color:#62697e;background:#202534;}
+QPushButton#primary {background:#df536b;color:white;border:0;font-weight:650;}
+QPushButton#primary:hover {background:#ef647a;}
+QPushButton#danger {color:#ff92a1;border-color:#703444;}
+QComboBox,QLineEdit,QPlainTextEdit,QTextBrowser {background:#202534;border:1px solid #333c52;
+border-radius:6px;padding:6px;selection-background-color:#594571;}
+QListWidget {background:#1d2130;border:1px solid #30374b;border-radius:8px;outline:none;}
+QListWidget::item {padding:11px;border-bottom:1px solid #282e40;}
+QListWidget::item:selected {background:#40354e;color:#fff;border-left:3px solid #ff7085;}
+QTabWidget::pane {border:0;}
+QTabBar::tab {background:#202534;color:#9fa8c0;padding:12px 24px;margin-right:5px;border-radius:6px;}
+QTabBar::tab:selected {background:#3e3249;color:#ffd1d9;}
+QSplitter::handle {background:#30374b;}
+QCheckBox {spacing:8px;padding:5px;}
+QCheckBox::indicator {width:18px;height:18px;}
+QToolTip {color:#fff;background:#30374b;border:1px solid #555;}
+"""
+
+
+def button(text, callback, primary=False, danger=False):
+    widget = QPushButton(text)
+    widget.clicked.connect(callback)
+    if primary:
+        widget.setObjectName("primary")
+    if danger:
+        widget.setObjectName("danger")
+    return widget
+
+
+def plain(height=100):
+    widget = QPlainTextEdit()
+    widget.setMaximumHeight(height)
+    return widget
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, base=None):
+        super().__init__()
+        self.base = Path(base) if base else home()
+        self.base.mkdir(parents=True, exist_ok=True)
+        self.lock = QLockFile(str(self.base / "workspace.lock"))
+        self.lock.setStaleLockTime(0)
+        if not self.lock.tryLock(0):
+            raise RuntimeError("Lucifer 3 ist bereits geöffnet. Bitte das vorhandene Fenster verwenden.")
+        self.store = None
+        self.jobs = None
+        self.loading = True
+        self.current_image = None
+        self.current_card = None
+        self.slide_data = []
+        self.image_data = []
+        self.card_data = []
+        self.last_signature = None
+        self.setWindowTitle("Lucifer 3 · PDF → Anki")
+        self.resize(1380, 900)
+        self.setMinimumSize(1050, 700)
+        self.setStyleSheet(STYLE)
+        self.build_ui()
+        self.build_shortcuts()
+        self.load_projects()
+        self.loading = False
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.poll_job)
+        self.timer.start(250)
+
+    def build_ui(self):
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(16)
+        header = QHBoxLayout()
+        brand = QLabel("LUCIFER 3")
+        brand.setObjectName("brand")
+        header.addWidget(brand)
+        subtitle = QLabel("Vorlesungen rein. Wissen bleibt.")
+        subtitle.setObjectName("subtitle")
+        header.addWidget(subtitle)
+        header.addStretch()
+        header.addWidget(button("Einstellungen", self.settings))
+        header.addWidget(button("Projektordner", self.open_folder))
+        layout.addLayout(header)
+        toolbar = QHBoxLayout()
+        self.project_combo = QComboBox()
+        self.project_combo.setMinimumWidth(250)
+        self.project_combo.currentIndexChanged.connect(self.project_changed)
+        toolbar.addWidget(self.project_combo, 1)
+        self.import_button = button("+ PDF importieren", self.import_pdf)
+        toolbar.addWidget(self.import_button)
+        self.resume_import_button = button("Import fortsetzen", lambda: self.start_job("import"))
+        toolbar.addWidget(self.resume_import_button)
+        self.title_button = button("Titel prüfen (2–4)", lambda: self.start_job("titles"))
+        toolbar.addWidget(self.title_button)
+        self.generate_button = button("Generieren / Fortsetzen", self.generate_clicked, primary=True)
+        toolbar.addWidget(self.generate_button)
+        self.cancel_button = button("Abbrechen", self.cancel_job, danger=True)
+        toolbar.addWidget(self.cancel_button)
+        layout.addLayout(toolbar)
+        self.tabs = QTabWidget()
+        self.tabs.currentChanged.connect(self.tab_changed)
+        self.build_slides_tab()
+        self.build_images_tab()
+        self.build_cards_tab()
+        layout.addWidget(self.tabs, 1)
+        self.status = QLabel("PDF importieren oder ein gespeichertes Projekt öffnen.")
+        self.status.setWordWrap(True)
+        self.status.setObjectName("status")
+        layout.addWidget(self.status)
+
+    def build_slides_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        hint = QLabel("1  ·  Quelle prüfen     Seite 1 bleibt ausgeschlossen. Seiten 2–4 werden einzeln anhand des Inhalts geprüft.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        split = QSplitter()
+        self.slides_list = QListWidget()
+        self.slides_list.setMinimumWidth(240)
+        self.slides_list.currentRowChanged.connect(self.slide_changed)
+        split.addWidget(self.slides_list)
+        detail = QWidget()
+        col = QVBoxLayout(detail)
+        self.slide_reason = QLabel()
+        self.slide_reason.setWordWrap(True)
+        col.addWidget(self.slide_reason)
+        self.skip_checkbox = QCheckBox("Diese Folie für Text UND Image Occlusion ausschließen")
+        self.skip_checkbox.toggled.connect(self.skip_changed)
+        col.addWidget(self.skip_checkbox)
+        self.slide_canvas = BoxCanvas()
+        col.addWidget(self.slide_canvas, 1)
+        self.source_text = plain(150)
+        self.source_text.setReadOnly(True)
+        self.source_text.setPlaceholderText("Extrahierter Quelltext. Bildbasierte PDFs werden während der Generation visuell gelesen.")
+        col.addWidget(self.source_text)
+        split.addWidget(detail)
+        split.setSizes([280, 1000])
+        layout.addWidget(split, 1)
+        self.tabs.addTab(tab, "1 · Folien")
+
+    def build_images_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        top = QHBoxLayout()
+        hint = QLabel("2  ·  Bilder für Image Occlusion wählen — Änderungen werden sofort gespeichert")
+        top.addWidget(hint, 1)
+        self.use_all_button = button("Alle verwenden  ⌘⇧A", self.use_all)
+        top.addWidget(self.use_all_button)
+        layout.addLayout(top)
+        split = QSplitter()
+        left = QWidget()
+        lc = QVBoxLayout(left)
+        self.image_filter = QComboBox()
+        self.image_filter.addItems(["Alle verfügbaren Bilder", "Nur ausgewählte Bilder"])
+        self.image_filter.currentIndexChanged.connect(self.image_filter_changed)
+        lc.addWidget(self.image_filter)
+        self.images_list = QListWidget()
+        self.images_list.currentRowChanged.connect(self.image_changed)
+        lc.addWidget(self.images_list, 1)
+        nav = QHBoxLayout()
+        nav.addWidget(button("← Vorheriges", lambda: self.navigate_image(-1)))
+        nav.addWidget(button("Nächstes →", lambda: self.navigate_image(1)))
+        lc.addLayout(nav)
+        split.addWidget(left)
+        middle = QWidget()
+        mc = QVBoxLayout(middle)
+        self.image_selected = QCheckBox("Für Image Occlusion verwenden  [Leertaste]")
+        self.image_selected.toggled.connect(self.image_selection_changed)
+        mc.addWidget(self.image_selected)
+        controls = QHBoxLayout()
+        self.grouping = QComboBox()
+        for label, value in [("1 · Einzelne Elemente", "individual"), ("2 · Eine gemeinsame Box", "all"),
+                             ("3 · Zusammengehörige Gruppen", "related"), ("4 · Eigene Vorgabe", "custom")]:
+            self.grouping.addItem(label, value)
+        self.grouping.currentIndexChanged.connect(self.grouping_changed)
+        controls.addWidget(self.grouping, 1)
+        self.reveal = QComboBox()
+        self.reveal.addItem("Ein Ziel verdecken", "one")
+        self.reveal.addItem("Alle verdecken, eines zeigen", "all")
+        self.reveal.currentIndexChanged.connect(self.reveal_changed)
+        controls.addWidget(self.reveal, 1)
+        mc.addLayout(controls)
+        self.instruction = QLineEdit()
+        self.instruction.setPlaceholderText("Eigene Gruppierung, z. B. jede Phase mit ihren Unterpunkten zusammen …")
+        self.instruction.textEdited.connect(self.instruction_changed)
+        mc.addWidget(self.instruction)
+        self.image_canvas = BoxCanvas()
+        self.image_canvas.changed.connect(self.boxes_changed)
+        self.image_canvas.target_changed.connect(self.box_target_changed)
+        mc.addWidget(self.image_canvas, 1)
+        tools = QHBoxLayout()
+        self.add_box_button = button("+ Box zeichnen (⇧ziehen)", self.arm_draw)
+        tools.addWidget(self.add_box_button)
+        self.delete_box_button = button("Box entfernen", self.delete_box)
+        tools.addWidget(self.delete_box_button)
+        tools.addWidget(button("Einpassen", self.image_canvas.fit))
+        self.regenerate_button = button("Boxen neu vorschlagen", self.regenerate_boxes)
+        tools.addWidget(self.regenerate_button)
+        mc.addLayout(tools)
+        self.image_hint = QLabel("Box verschieben: ziehen · Größe: Ecke rechts unten · Zoom: ⌘/Ctrl + Scrollen")
+        self.image_hint.setWordWrap(True)
+        mc.addWidget(self.image_hint)
+        split.addWidget(middle)
+        right = QWidget()
+        rc = QVBoxLayout(right)
+        rc.addWidget(QLabel("Boxinhalt & eigenständiger Kontext"))
+        self.box_combo = QComboBox()
+        self.box_combo.currentIndexChanged.connect(self.box_combo_changed)
+        rc.addWidget(self.box_combo)
+        self.image_context = plain(80)
+        self.image_context.setPlaceholderText("Konkretes System/Objekt, ohne Zielantwort zu verraten")
+        self.image_context.textChanged.connect(self.context_changed)
+        rc.addWidget(QLabel("Bildkontext"))
+        rc.addWidget(self.image_context)
+        self.box_question = plain(120)
+        self.box_answer = plain(120)
+        self.box_evidence = plain(90)
+        for label, editor, field in [("Frage zur roten Box", self.box_question, "question"),
+                                     ("Antwort", self.box_answer, "answer"),
+                                     ("Beleg im Bild", self.box_evidence, "evidence")]:
+            rc.addWidget(QLabel(label))
+            rc.addWidget(editor)
+            editor.textChanged.connect(lambda f=field, e=editor: self.box_text_changed(f, e.toPlainText()))
+        rc.addStretch()
+        warning = QLabel("AI-Boxen sind Vorschläge. Nach Box-/Auswahländerungen die Folie erneut generieren, damit Textausschlüsse aktuell sind.")
+        warning.setWordWrap(True)
+        rc.addWidget(warning)
+        split.addWidget(right)
+        split.setSizes([240, 690, 290])
+        layout.addWidget(split, 1)
+        self.tabs.addTab(tab, "2 · Bildauswahl & Boxen")
+
+    def build_cards_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(QLabel("3  ·  Jede Karte mit der Quelle prüfen, bearbeiten und freigeben"), 1)
+        self.card_filter = QComboBox()
+        self.card_filter.addItems(["Alle Karten", "Noch nicht freigegeben", "Image Occlusion", "Textkarten"])
+        self.card_filter.currentIndexChanged.connect(self.card_filter_changed)
+        toolbar.addWidget(self.card_filter)
+        self.export_button = button("Anki exportieren (.apkg)", self.export_clicked, primary=True)
+        toolbar.addWidget(self.export_button)
+        layout.addLayout(toolbar)
+        split = QSplitter()
+        self.cards_list = QListWidget()
+        self.cards_list.currentRowChanged.connect(self.card_changed)
+        split.addWidget(self.cards_list)
+        right = QWidget()
+        col = QVBoxLayout(right)
+        flags = QHBoxLayout()
+        self.included = QCheckBox("Im Deck enthalten")
+        self.included.toggled.connect(lambda value: self.card_flag("included", value))
+        flags.addWidget(self.included)
+        self.approved = QCheckBox("Geprüft & freigegeben  ⌘↵")
+        self.approved.toggled.connect(lambda value: self.card_flag("approved", value))
+        flags.addWidget(self.approved)
+        self.show_answer = QCheckBox("Antwortvorschau")
+        self.show_answer.toggled.connect(self.preview_card)
+        flags.addWidget(self.show_answer)
+        col.addLayout(flags)
+        self.card_status = QLabel()
+        self.card_status.setWordWrap(True)
+        col.addWidget(self.card_status)
+        self.question_edit = plain(95)
+        self.answer_edit = plain(120)
+        self.question_edit.textChanged.connect(lambda: self.card_text_changed("question", self.question_edit.toPlainText()))
+        self.answer_edit.textChanged.connect(lambda: self.card_text_changed("answer", self.answer_edit.toPlainText()))
+        col.addWidget(QLabel("Frage · eigenständig, kein Cloze"))
+        col.addWidget(self.question_edit)
+        col.addWidget(QLabel("Antwort · kompakt, nur PDF-Inhalt"))
+        col.addWidget(self.answer_edit)
+        self.preview = QTextBrowser()
+        self.preview.setOpenExternalLinks(False)
+        col.addWidget(self.preview, 1)
+        self.evidence = QLabel()
+        self.evidence.setWordWrap(True)
+        self.evidence.setTextFormat(Qt.TextFormat.PlainText)
+        self.evidence.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        col.addWidget(self.evidence)
+        buttons = QHBoxLayout()
+        buttons.addWidget(button("Originalfolie ansehen", self.show_card_source))
+        buttons.addWidget(button("← Vorherige Karte", lambda: self.navigate_card(-1)))
+        buttons.addWidget(button("Nächste Karte →", lambda: self.navigate_card(1)))
+        self.regenerate_slide_button = button("Folie neu generieren", self.regenerate_slide)
+        buttons.addWidget(self.regenerate_slide_button)
+        col.addLayout(buttons)
+        split.addWidget(right)
+        split.setSizes([350, 900])
+        layout.addWidget(split, 1)
+        self.tabs.addTab(tab, "3 · Kartenprüfung")
+
+    def build_shortcuts(self):
+        self.shortcuts = []
+        for key, callback in [("Ctrl+O", self.import_pdf), ("Ctrl+Shift+A", self.use_all),
+                              ("Ctrl+Return", self.approve_current), ("Ctrl+.", self.cancel_job)]:
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.activated.connect(callback)
+            self.shortcuts.append(shortcut)
+        # Single-key commands operate only with list/canvas focus, never while typing.
+        self.images_list.installEventFilter(self)
+        self.image_canvas.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        from PySide6.QtCore import QEvent
+        if event.type() == QEvent.Type.KeyPress and self.tabs.currentIndex() == 1:
+            key = event.key()
+            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                self.navigate_image(-1 if key == Qt.Key.Key_Left else 1)
+                return True
+            if not self.busy():
+                if key == Qt.Key.Key_Space:
+                    self.image_selected.toggle()
+                    return True
+                if Qt.Key.Key_1 <= key <= Qt.Key.Key_4:
+                    self.grouping.setCurrentIndex(key - Qt.Key.Key_1)
+                    return True
+        return super().eventFilter(watched, event)
+
+    def guarded(self, callback):
+        try:
+            result = callback()
+            return True if result is None else result
+        except Exception as exc:
+            QMessageBox.warning(self, "Lucifer 3", str(exc))
+            return None
+
+    def busy(self):
+        return self.jobs is not None and self.jobs.process is not None and self.jobs.process.is_alive()
+
+    def load_projects(self, select=None):
+        saved = self.base / "workspace.json"
+        if not select and saved.exists():
+            try:
+                select = json.loads(saved.read_text()).get("active_project")
+            except (ValueError, OSError):
+                pass
+        self.project_combo.blockSignals(True)
+        self.project_combo.clear()
+        for database in sorted((self.base / "projects").glob("*/project.sqlite"), key=lambda p: p.stat().st_mtime, reverse=True):
+            store = Store(database.parent)
+            self.project_combo.addItem(store.meta("name", database.parent.name), str(database.parent))
+            store.close()
+        index = self.project_combo.findData(str(select)) if select else 0
+        self.project_combo.setCurrentIndex(max(0, index))
+        self.project_combo.blockSignals(False)
+        self.project_changed(self.project_combo.currentIndex())
+
+    def project_changed(self, index):
+        path = self.project_combo.itemData(index)
+        if not path:
+            self.update_enabled()
+            return
+        if self.busy():
+            return
+        if self.store:
+            self.store.close()
+        self.current_image = None
+        self.current_card = None
+        self.store = Store(Path(path))
+        self.store.recover()
+        self.jobs = JobManager(self.store)
+        atomic_bytes(self.base / "workspace.json", json.dumps({"active_project": path}).encode())
+        self.loading = True
+        self.tabs.setCurrentIndex(self.store.meta("tab", 0))
+        self.image_filter.setCurrentIndex(self.store.meta("image_filter", 0))
+        self.card_filter.setCurrentIndex(self.store.meta("card_filter", 0))
+        self.loading = False
+        self.refresh()
+
+    def import_pdf(self):
+        if self.busy():
+            return
+        filename, _ = QFileDialog.getOpenFileName(self, "Vorlesungs-PDF wählen", "", "PDF (*.pdf)")
+        if filename:
+            created = self.guarded(lambda: Store.create(self.base, Path(filename)))
+            if created:
+                path = created.root
+                created.close()
+                self.load_projects(path)
+                self.start_job("import")
+
+    def start_job(self, kind, only_slides=None):
+        if not self.store or self.busy():
+            return
+        selected_provider = self.store.meta("provider", credentials()["provider"])
+        config = credentials(selected_provider)
+        config["model"] = self.store.meta(f"model_{selected_provider}", config["model"])
+        if kind != "import" and not config["api_key"]:
+            key_name = {"sap": "LUCIFER_API_KEY", "openrouter": "OPENROUTER_API_KEY",
+                        "anthropic": "ANTHROPIC_API_KEY"}[selected_provider]
+            QMessageBox.information(self, "API-Schlüssel fehlt", f"Bitte {key_name} in Einstellungen → .env eintragen.")
+            return
+        if kind != "import" and not self.store.meta("import_complete", False):
+            QMessageBox.information(self, "Import fortsetzen", "Die PDF muss zuerst vollständig importiert werden.")
+            return
+        if self.guarded(lambda: self.jobs.start(kind, config, only_slides)) is None and not self.busy():
+            return
+        self.status.setText("Import läuft …" if kind == "import" else "Generierung läuft · bis zu fünf Folien parallel · ⌘. bricht ab")
+        self.refresh()
+
+    def generate_clicked(self):
+        if not self.store or self.busy():
+            return
+        selected = self.store.rows("SELECT id FROM images WHERE selected=1")
+        answer = QMessageBox.question(self, "Generation starten", f"{len(selected)} Bilder für Image Occlusion ausgewählt.\n"
+                                      "Auswahl und Gruppierung sind fertig? Bis zu fünf Folien werden parallel an den gewählten Modellanbieter gesendet.\n"
+                                      "Es entstehen API-Kosten. Fertige Folien werden nicht erneut generiert.")
+        if answer == QMessageBox.StandardButton.Yes:
+            self.start_job("generate")
+
+    def cancel_job(self):
+        if self.jobs and self.busy():
+            self.guarded(self.jobs.cancel)
+            self.status.setText("Abgebrochen · Fertige Ergebnisse bleiben erhalten · Fortsetzen nur auf deinen Wunsch")
+            self.poll_job()
+            self.refresh()
+
+    def poll_job(self):
+        if not self.jobs:
+            return
+        result = self.jobs.poll()
+        if result and result["state"] != "running":
+            self.refresh()
+            failed = self.store.rows("SELECT id,error FROM slides WHERE state='failed'")
+            if result["state"] == "failed":
+                QMessageBox.warning(self, "Operation fehlgeschlagen", result["error"])
+            elif failed:
+                self.status.setText(f"{len(failed)} Folien mit Fehlern — Details unter Folien; andere Ergebnisse sind gespeichert.")
+            elif result["kind"] == "import" and result["state"] == "complete":
+                self.status.setText("PDF importiert · Titel prüfen, Bilder auswählen, danach generieren.")
+                # No surprise API costs before consent: title detection is an explicit action.
+            return
+        if result:
+            signature = tuple((s["id"], s["state"]) for s in self.store.rows("SELECT id,state FROM slides ORDER BY id"))
+            if signature != self.last_signature:
+                self.last_signature = signature
+                self.refresh()
+
+    def refresh(self):
+        if not self.store:
+            self.update_enabled()
+            return
+        self.loading = True
+        self.slide_data = self.store.rows("SELECT * FROM slides ORDER BY id")
+        self.slides_list.clear()
+        for slide in self.slide_data:
+            state = "ausgeschlossen" if slide["skipped"] else {"pending": "offen", "running": "läuft",
+                    "complete": "fertig", "failed": "Fehler"}.get(slide["state"], slide["state"])
+            marker = " · Titel ungeprüft" if slide["title_state"] == "unchecked" else ""
+            self.slides_list.addItem(f"Seite {slide['id']} · {state}{marker}")
+        saved_slide = self.store.meta("selected_slide", 2)
+        self.slides_list.setCurrentRow(next((i for i, s in enumerate(self.slide_data) if s["id"] == saved_slide), 0))
+        self.loading = False
+        self.slide_changed(self.slides_list.currentRow())
+        self.refresh_images()
+        self.refresh_cards()
+        self.update_enabled()
+        completed = sum(s["state"] == "complete" and not s["skipped"] for s in self.slide_data)
+        relevant = sum(not s["skipped"] for s in self.slide_data)
+        all_cards = self.store.cards()
+        approved = sum(c["approved"] and c["included"] and not c["skipped"] for c in all_cards)
+        self.status.setText(f"Gespeichert ✓ · {completed}/{relevant} Folien fertig · {len(all_cards)} Karten · "
+                            f"{approved} freigegeben" + (" · Operation läuft …" if self.busy() else ""))
+
+    def refresh_images(self):
+        if not self.store:
+            return
+        previous = self.current_image["id"] if self.current_image else self.store.meta("selected_image")
+        self.loading = True
+        self.image_data = self.store.rows("""SELECT i.* FROM images i JOIN slides s ON s.id=i.slide_id
+                                             WHERE s.skipped=0 ORDER BY i.slide_id,i.kind,i.id""")
+        if self.image_filter.currentIndex() == 1:
+            self.image_data = [i for i in self.image_data if i["selected"]]
+        self.images_list.clear()
+        for image in self.image_data:
+            kind = "Ganze Folie (auch Vektorgrafiken)" if image["kind"] == "slide" else image["id"]
+            self.images_list.addItem(f"{'✓' if image['selected'] else '○'} Seite {image['slide_id']}\n{kind}")
+        self.images_list.setCurrentRow(next((i for i, im in enumerate(self.image_data) if im["id"] == previous), 0))
+        self.loading = False
+        self.image_changed(self.images_list.currentRow())
+
+    def refresh_cards(self):
+        if not self.store:
+            return
+        previous = self.current_card["id"] if self.current_card else self.store.meta("selected_card")
+        self.loading = True
+        self.card_data = self.store.cards()
+        filt = self.card_filter.currentIndex()
+        self.card_data = [c for c in self.card_data if (filt != 1 or not c["approved"])
+                          and (filt != 2 or c["kind"] == "occlusion") and (filt != 3 or c["kind"] == "text")]
+        self.cards_list.clear()
+        for card in self.card_data:
+            self.cards_list.addItem(self.card_label(card))
+        self.cards_list.setCurrentRow(next((i for i, c in enumerate(self.card_data) if c["id"] == previous), 0))
+        self.loading = False
+        self.card_changed(self.cards_list.currentRow())
+
+    def card_label(self, card):
+        marker = "✓" if card["approved"] else "○"
+        if not card["included"] or card["skipped"]:
+            marker = "–"
+        return f"{marker} Seite {card['slide_id']} · {'Bild' if card['kind']=='occlusion' else 'Text'}\n{card['question'][:105]}"
+
+    def update_enabled(self):
+        exists, busy = self.store is not None, self.busy()
+        for widget in (self.project_combo, self.import_button):
+            widget.setEnabled(not busy)
+        for widget in (self.generate_button, self.title_button, self.use_all_button,
+                       self.image_selected, self.grouping, self.reveal, self.instruction,
+                       self.regenerate_button, self.image_context, self.box_question, self.box_answer,
+                       self.box_evidence, self.add_box_button, self.delete_box_button,
+                       self.question_edit, self.answer_edit, self.included, self.approved,
+                       self.export_button, self.regenerate_slide_button):
+            widget.setEnabled(exists and not busy)
+        self.image_canvas.editable = exists and not busy
+        self.cancel_button.setEnabled(busy)
+        self.resume_import_button.setVisible(exists and not self.store.meta("import_complete", False))
+        self.resume_import_button.setEnabled(exists and not busy)
+        self.skip_checkbox.setEnabled(exists and not busy and bool(self.slide_data)
+                                      and self.slides_list.currentRow() >= 0
+                                      and self.slide_data[self.slides_list.currentRow()]["id"] != 1)
+        self.approved.setEnabled(exists and not busy and self.current_card is not None
+                                 and self.current_card["slide_state"] == "complete" and not self.current_card["skipped"])
+
+    def tab_changed(self, index):
+        if self.store and not self.loading:
+            self.store.set_meta("tab", index)
+
+    def slide_changed(self, index):
+        if self.loading or not 0 <= index < len(self.slide_data):
+            return
+        slide = self.slide_data[index]
+        self.store.set_meta("selected_slide", slide["id"])
+        self.loading = True
+        self.skip_checkbox.setChecked(bool(slide["skipped"]))
+        self.source_text.setPlainText(slide["text"])
+        self.slide_reason.setText(slide["error"] or slide["reason"] or "Fachinhalt · zur Generation vorgesehen")
+        self.slide_canvas.load(self.store.root / slide["render"])
+        self.loading = False
+        self.update_enabled()
+
+    def skip_changed(self, value):
+        if self.loading or self.busy() or not self.store:
+            return
+        index = self.slides_list.currentRow()
+        if 0 <= index < len(self.slide_data):
+            self.guarded(lambda: self.store.skip_slide(self.slide_data[index]["id"], value))
+            self.refresh()
+
+    def image_filter_changed(self, index):
+        if self.store and not self.loading:
+            self.store.set_meta("image_filter", index)
+            self.refresh_images()
+
+    def image_changed(self, index):
+        if self.loading:
+            return
+        self.current_image = self.image_data[index] if 0 <= index < len(self.image_data) else None
+        self.loading = True
+        image = self.current_image
+        self.image_selected.setChecked(bool(image and image["selected"]))
+        self.grouping.setCurrentIndex(self.grouping.findData(image["grouping"]) if image else 0)
+        self.reveal.setCurrentIndex(self.reveal.findData(image["reveal"]) if image else 0)
+        self.instruction.setText(image["instruction"] if image else "")
+        self.image_context.setPlainText(image["context"] if image else "")
+        self.image_canvas.load(self.store.root / image["path"] if image else None,
+                               json.loads(image["boxes"]) if image else [], editable=not self.busy())
+        self.loading = False
+        if image:
+            self.store.set_meta("selected_image", image["id"])
+            saved_box = self.store.meta("selected_box", {})
+            if saved_box.get("image") == image["id"]:
+                self.image_canvas.selected = min(saved_box.get("index", 0), len(self.image_canvas.boxes) - 1)
+        self.populate_boxes()
+        self.box_target_changed(self.image_canvas.selected)
+
+    def navigate_image(self, delta):
+        count = self.images_list.count()
+        if count:
+            self.images_list.setCurrentRow((self.images_list.currentRow() + delta) % count)
+
+    def image_selection_changed(self, selected):
+        if self.loading or self.busy() or not self.current_image:
+            return
+        self.guarded(lambda: self.store.update_image(self.current_image["id"], selected=int(selected)))
+        self.refresh_images()
+        self.refresh_cards()
+        self.update_enabled()
+
+    def use_all(self):
+        if not self.store or self.busy() or self.tabs.currentIndex() != 1:
+            return
+        if QMessageBox.question(self, "Alle verwenden", "Alle extrahierten Einzelbilder verwenden?\n"
+                                "Wo keine Einzelbilder vorliegen, wird die ganze Folie verwendet.\n"
+                                "Auch dekorative Bilder können enthalten sein: Auswahl bitte prüfen.") == QMessageBox.StandardButton.Yes:
+            self.guarded(self.store.use_all)
+            self.refresh()
+
+    def grouping_changed(self, _):
+        if not self.loading and not self.busy() and self.current_image:
+            self.guarded(lambda: self.store.update_image(self.current_image["id"], grouping=self.grouping.currentData()))
+            self.refresh_images()
+            self.refresh_cards()
+
+    def reveal_changed(self, _):
+        if not self.loading and not self.busy() and self.current_image:
+            self.guarded(lambda: self.store.update_image(self.current_image["id"], reveal=self.reveal.currentData()))
+            self.current_image["reveal"] = self.reveal.currentData()
+            self.refresh_cards()
+
+    def instruction_changed(self, text):
+        if not self.loading and not self.busy() and self.current_image:
+            self.guarded(lambda: self.store.update_image(self.current_image["id"], instruction=text))
+            self.current_image.update(instruction=text, boxes="[]")
+            self.image_canvas.boxes = []
+            self.image_canvas.selected = -1
+            self.image_canvas.viewport().update()
+            self.populate_boxes()
+            self.refresh_cards()
+
+    def context_changed(self):
+        if not self.loading and not self.busy() and self.current_image:
+            text = self.image_context.toPlainText()
+            self.guarded(lambda: self.store.update_image(self.current_image["id"], context=text))
+            self.current_image["context"] = text
+            self.refresh_cards()
+
+    def arm_draw(self):
+        if self.current_image and not self.busy():
+            self.image_canvas.drawing = True
+            self.image_canvas.setFocus()
+
+    def delete_box(self):
+        self.image_canvas.delete_box()
+
+    def populate_boxes(self):
+        self.loading = True
+        self.box_combo.clear()
+        for index, box in enumerate(self.image_canvas.boxes):
+            self.box_combo.addItem(f"Box {index + 1} · {box['answer'][:35] or 'Inhalt eintragen'}")
+        self.box_combo.setCurrentIndex(self.image_canvas.selected)
+        self.loading = False
+
+    def boxes_changed(self, boxes):
+        if self.current_image and not self.loading and not self.busy():
+            self.guarded(lambda: self.store.update_image(self.current_image["id"], boxes=boxes))
+            self.current_image["boxes"] = json.dumps(boxes)
+            self.populate_boxes()
+            self.refresh_cards()
+
+    def box_combo_changed(self, index):
+        if not self.loading:
+            self.image_canvas.selected = index
+            self.image_canvas.viewport().update()
+            self.box_target_changed(index)
+
+    def box_target_changed(self, index):
+        if self.loading:
+            return
+        if self.current_image:
+            self.store.set_meta("selected_box", {"image": self.current_image["id"], "index": index})
+        self.loading = True
+        self.box_combo.setCurrentIndex(index)
+        box = self.image_canvas.boxes[index] if 0 <= index < len(self.image_canvas.boxes) else {}
+        for field, editor in (("question", self.box_question), ("answer", self.box_answer), ("evidence", self.box_evidence)):
+            editor.setPlainText(box.get(field, ""))
+            editor.setEnabled(bool(box) and not self.busy())
+        self.loading = False
+
+    def box_text_changed(self, field, text):
+        index = self.image_canvas.selected
+        if not self.loading and not self.busy() and 0 <= index < len(self.image_canvas.boxes):
+            self.image_canvas.boxes[index][field] = text
+            self.boxes_changed(self.image_canvas.boxes)
+
+    def regenerate_boxes(self):
+        if not self.current_image or self.busy():
+            return
+        if QMessageBox.question(self, "Boxen ersetzen", "Die gespeicherten Boxen dieses Bildes ersetzen und seine Folie neu generieren?\n"
+                                "Andere Bilder behalten ihre Boxen. API-Kosten entstehen.") == QMessageBox.StandardButton.Yes:
+            iid, sid = self.current_image["id"], self.current_image["slide_id"]
+            self.guarded(lambda: self.store.update_image(iid, selected=1, boxes=[], exclusions=[], context=""))
+            self.start_job("generate", [sid])
+
+    def card_filter_changed(self, index):
+        if self.store and not self.loading:
+            self.store.set_meta("card_filter", index)
+            self.refresh_cards()
+
+    def card_changed(self, index):
+        if self.loading:
+            return
+        self.current_card = self.card_data[index] if 0 <= index < len(self.card_data) else None
+        card = self.current_card
+        self.loading = True
+        self.question_edit.setPlainText(card["question"] if card else "")
+        self.answer_edit.setPlainText(card["answer"] if card else "")
+        self.included.setChecked(bool(card and card["included"]))
+        self.approved.setChecked(bool(card and card["approved"]))
+        self.evidence.setText(f"Quelle: Seite {card['slide_id']} · {card['evidence']}" if card else "")
+        self.card_status.setText("Veralteter Entwurf: Folie erneut generieren, bevor diese Karte exportiert werden kann."
+                                 if card and card["slide_state"] != "complete" else "")
+        self.loading = False
+        if card:
+            self.store.set_meta("selected_card", card["id"])
+        self.preview_card()
+        self.update_enabled()
+
+    def card_text_changed(self, field, text):
+        if self.loading or self.busy() or not self.current_card:
+            return
+        self.guarded(lambda: self.store.edit_card(self.current_card["id"], **{field: text}))
+        self.current_card[field] = text
+        self.current_card["approved"] = 0
+        self.loading = True
+        self.approved.setChecked(False)
+        self.loading = False
+        self.cards_list.currentItem().setText(self.card_label(self.current_card))
+        self.preview_card()
+
+    def card_flag(self, field, value):
+        if self.loading or self.busy() or not self.current_card:
+            return
+        if self.guarded(lambda: self.store.edit_card(self.current_card["id"], **{field: int(value)})) is None:
+            self.refresh_cards()
+            return
+        self.current_card[field] = int(value)
+        self.cards_list.currentItem().setText(self.card_label(self.current_card))
+
+    def approve_current(self):
+        if self.tabs.currentIndex() == 2 and self.approved.isEnabled() and self.current_card:
+            self.approved.toggle()
+
+    def navigate_card(self, delta):
+        count = self.cards_list.count()
+        if count:
+            self.cards_list.setCurrentRow((self.cards_list.currentRow() + delta) % count)
+
+    def preview_card(self, *_):
+        card = self.current_card
+        if not card:
+            self.preview.setHtml("<p>Nach der Generation erscheinen hier deine Karten.</p>")
+            return
+        try:
+            front, back = card_images(self.store, card)
+        except Exception as exc:
+            self.preview.setPlainText(str(exc))
+            return
+        answer = self.show_answer.isChecked()
+        image = back if answer else front
+        question = card["question"]
+        if card["kind"] == "occlusion" and card["context"]:
+            question = card["context"] + "\n" + question
+        content = f'<div style="font-size:19px;color:#e8eaf3"><b>{escaped(question)}</b>'
+        if image:
+            from PIL import Image
+            with Image.open(image) as im:
+                width = min(im.width, max(200, self.preview.viewport().width() - 50))
+            content += f'<p><img src="{QUrl.fromLocalFile(str(image)).toString()}" width="{width}"></p>'
+        if answer:
+            content += "<hr>" + escaped(card["answer"])
+        self.preview.setHtml(content + "</div>")
+
+    def show_card_source(self):
+        if self.current_card:
+            sid = self.current_card["slide_id"]
+            self.tabs.setCurrentIndex(0)
+            self.slides_list.setCurrentRow(next(i for i, s in enumerate(self.slide_data) if s["id"] == sid))
+
+    def regenerate_slide(self):
+        if not self.current_card or self.busy():
+            return
+        sid = self.current_card["slide_id"]
+        if QMessageBox.question(self, "Folie neu generieren", "Die Karten dieser Folie werden nach erfolgreicher Generation ersetzt.\n"
+                                "Andere Folien bleiben erhalten. API-Kosten entstehen.") == QMessageBox.StandardButton.Yes:
+            with self.store.transaction("regenerate-slide", sid):
+                self.store.invalidate_slide(sid)
+            self.start_job("generate", [sid])
+
+    def export_clicked(self):
+        if not self.store or self.busy():
+            return
+        pending = self.store.rows("SELECT id FROM slides WHERE skipped=0 AND state!='complete'")
+        if pending and QMessageBox.question(self, "Unvollständiges Projekt", f"{len(pending)} Folien sind noch nicht fertig.\n"
+                                            "Nur bereits fertige, freigegebene Karten exportieren?") != QMessageBox.StandardButton.Yes:
+            return
+        filename, _ = QFileDialog.getSaveFileName(self, "Anki-Deck speichern", self.store.meta("name") + ".apkg", "Anki-Deck (*.apkg)")
+        if filename:
+            path = Path(filename)
+            if path.suffix.lower() != ".apkg":
+                path = path.with_suffix(".apkg")
+            count = self.guarded(lambda: export_deck(self.store, path))
+            if count:
+                self.status.setText(f"{count} Karten exportiert → {path}")
+
+    def open_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.root if self.store else self.base)))
+
+    def settings(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Einstellungen · lokal gespeichert")
+        dialog.setMinimumWidth(560)
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+        provider = QComboBox()
+        for label, value in [("SAP-Proxy · Responses API", "sap"), ("OpenRouter", "openrouter"),
+                             ("Anthropic direkt (optional)", "anthropic")]:
+            provider.addItem(label, value)
+        initial = self.store.meta("provider", credentials()["provider"]) if self.store else credentials()["provider"]
+        provider.setCurrentIndex(provider.findData(initial))
+        form.addRow("Modellanbieter", provider)
+        model_values = {kind: self.store.meta(f"model_{kind}", credentials(kind)["model"])
+                        if self.store else credentials(kind)["model"] for kind in ("sap", "openrouter", "anthropic")}
+        model = QLineEdit(model_values[initial])
+        previous = [initial]
+        def provider_changed(_):
+            model_values[previous[0]] = model.text().strip()
+            previous[0] = provider.currentData()
+            model.setText(model_values[previous[0]])
+        provider.currentIndexChanged.connect(provider_changed)
+        form.addRow("Modell (pro Anbieter)", model)
+        granularity = QComboBox()
+        for label, value in [("Ausgewogen (empfohlen)", "balanced"), ("Kompakt / stärker bündeln", "compact"),
+                             ("Detaillierter, nicht atomar", "detailed")]:
+            granularity.addItem(label, value)
+        if self.store:
+            granularity.setCurrentIndex(granularity.findData(self.store.meta("granularity", "balanced")))
+        form.addRow("Kartengranularität", granularity)
+        name = QLineEdit(self.store.meta("name", "") if self.store else "")
+        form.addRow("Deckname", name)
+        layout.addLayout(form)
+        env_path = home() / ".env"
+        info = QLabel(f"API-Schlüssel bleibt ausschließlich in deiner .env, nie in Projekten oder im Export.\n"
+                      f"Desktop-Konfiguration: {env_path}\n"
+                      "Entwicklung: zusätzlich .env im Repository. Desktop-.env hat Vorrang.\n"
+                      "PDF-Inhalte/Bilder werden nur bei bestätigten Modellaktionen an den gewählten Anbieter gesendet.\n"
+                      "SAP: LUCIFER_BASE_URL, LUCIFER_API_KEY · OpenRouter: OPENROUTER_API_KEY\n"
+                      "Keine Telemetrie. Antworten bleiben auf Deutsch.")
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        def open_env():
+            if not env_path.exists():
+                atomic_bytes(env_path, b"LUCIFER_PROVIDER=sap\nLUCIFER_BASE_URL=https://YOUR-SAP-PROXY/openai/v1\n"
+                             b"LUCIFER_API_KEY=\nLUCIFER_MODEL=gpt-6-luna\nLUCIFER_TIMEOUT_SECONDS=180\n"
+                             b"LUCIFER_MAX_RETRIES=2\nOPENROUTER_API_KEY=\nOPENROUTER_MODEL=openai/gpt-6-luna\n"
+                             b"ANTHROPIC_API_KEY=\nANTHROPIC_MODEL=claude-opus-4-6\n")
+                env_path.chmod(0o600)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(env_path)))
+        layout.addWidget(button(".env öffnen / anlegen", open_env))
+        note = QLabel("Modell/Detailgrad wirken auf noch nicht fertige Folien. Fertige Folien bleiben erhalten; gezielt neu generieren, wenn gewünscht.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        def save():
+            if self.store and not self.busy():
+                if not model.text().strip() or not name.text().strip():
+                    QMessageBox.warning(dialog, "Einstellungen", "Modell und Deckname dürfen nicht leer sein.")
+                    return
+                model_values[provider.currentData()] = model.text().strip()
+                self.store.set_meta("provider", provider.currentData())
+                for kind, value in model_values.items():
+                    self.store.set_meta(f"model_{kind}", value)
+                self.store.set_meta("granularity", granularity.currentData())
+                self.store.set_meta("name", name.text().strip())
+                self.project_combo.setItemText(self.project_combo.currentIndex(), name.text().strip())
+            dialog.accept()
+        save_button = button("Speichern", save, primary=True)
+        save_button.setEnabled(not self.busy())
+        layout.addWidget(save_button)
+        dialog.exec()
+
+    def closeEvent(self, event):
+        if self.busy():
+            self.jobs.cancel()
+            self.jobs.poll()
+        if self.store:
+            self.store.set_meta("tab", self.tabs.currentIndex())
+            self.store.close()
+            self.store = None
+        self.lock.unlock()
+        event.accept()

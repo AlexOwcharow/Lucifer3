@@ -1,0 +1,27 @@
+# 3.0.0 verification
+
+Environment: Apple Silicon arm64, macOS 27.2.1, Python 3.11.7,
+PyInstaller 6.22.3, PySide6 Essentials 6.12.0. Dependency minimum: macOS 14.
+
+- `python -m pytest -q`: **43 passed**.
+- `ruff check .`: passed.
+- Source native Qt startup/close smoke test: passed.
+- Frozen app offscreen startup/close smoke test: passed.
+- Frozen spawned PDF worker (five generated pages, no key): passed.
+- `codesign --verify --deep --strict`: passed (ad-hoc, not notarized).
+- `hdiutil verify`: DMG checksum valid.
+- Artifact inspection rejects `.env`, project databases, PDFs and Anki packages.
+- Native UI screenshots reviewed locally using synthetic fixtures, not lectures.
+
+Covered by tests: real PDF text/image extraction and rendered media, resumable
+interrupted import, five-slide batches, zero-card slides, failed-generation
+snapshot retention, late write fences, old-run isolation, schema-version safety,
+immediate edit/reopen recovery, killable blocked workers and in-flight HTTP,
+SAP Responses and OpenRouter schema contracts, provider key isolation, canonical
+GPT-6 Luna IDs, required review, both occlusion modes/pixels, text-with-image
+placement, packaged media, no cloze, stable GUIDs and atomic export replacement.
+
+The end-to-end suite uses a local mock SAP HTTP server with production worker,
+provider and export code. **No live model API calls were made.** Live SAP access,
+OpenRouter account/model availability, model grounding/box quality with actual
+lectures, actual Anki-client import and macOS 14 execution remain acceptance tasks.
