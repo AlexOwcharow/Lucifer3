@@ -182,6 +182,9 @@ def validate_card(card):
             raise ValueError(f"Karte ohne {field}")
     if re.search(r"\{\{c\d+::", card["question"] + card["answer"], re.I):
         raise ValueError("Cloze-Karten sind nicht erlaubt")
+    if re.search(r"\b(?:laut|gemäß|auf|in|aus|nach)\s+(?:(?:der|dieser|dem|diesem|den)\s+)?"
+                 r"(?:Folie[n]?|PDF|Vorlesung|Präsentation)\b", card["question"] + "\n" + card["answer"], re.I):
+        raise ValueError("Fragen und Antworten müssen eigenständig sein, ohne Verweis auf Folie/PDF/Vorlesung.")
 
 
 def validate_boxes(boxes):

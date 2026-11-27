@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 
 from lucifer3.config import credentials
-from lucifer3.prompts import TITLE_SCHEMA
+from lucifer3.prompts import TEXT_SCHEMA
 from lucifer3.provider import OpenAICompatibleProvider, canonical_model, sap_root
 
 
@@ -30,11 +30,11 @@ async def test_sap_responses_follows_example_contract_and_images(tmp_path):
     def respond(request):
         requests.append(request)
         return httpx.Response(200, json={"status": "completed", "output": [
-            {"type": "function_call", "name": "submit_result", "arguments": json.dumps({"is_title": False, "reason": "Fachinhalt"})}]})
+            {"type": "function_call", "name": "submit_result", "arguments": json.dumps({"cards": [], "reason": "Kein Lerninhalt"})}]})
     provider = OpenAICompatibleProvider(config("sap"), httpx.MockTransport(respond))
     path = tmp_path / "diagram.png"
     Image.new("RGB", (100, 100), "white").save(path)
-    assert await provider.ask("Quelle", TITLE_SCHEMA, [("Diagramm", path)]) == {"is_title": False, "reason": "Fachinhalt"}
+    assert await provider.ask("Quelle", TEXT_SCHEMA, [("Diagramm", path)]) == {"cards": [], "reason": "Kein Lerninhalt"}
     payload = json.loads(requests[0].content)
     assert str(requests[0].url) == "https://sap.example/openai/v1/responses"
     assert requests[0].headers["Authorization"] == "Bearer fake-sap"
@@ -50,14 +50,14 @@ async def test_openrouter_never_uses_sap_endpoint_or_key_and_requires_schema():
     def respond(request):
         requests.append(request)
         return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
-            "content": json.dumps({"is_title": True, "reason": "Deckblatt"})}}]})
+            "content": json.dumps({"cards": [], "reason": "Kein Lerninhalt"})}}]})
     provider = OpenAICompatibleProvider(config("openrouter"), httpx.MockTransport(respond))
-    await provider.ask("Quelle", TITLE_SCHEMA)
+    await provider.ask("Quelle", TEXT_SCHEMA)
     payload = json.loads(requests[0].content)
     assert str(requests[0].url) == "https://openrouter.ai/api/v1/chat/completions"
     assert requests[0].headers["Authorization"] == "Bearer fake-openrouter"
     assert payload["model"] == "openai/gpt-6-luna"
-    assert payload["response_format"]["json_schema"]["schema"] == TITLE_SCHEMA
+    assert payload["response_format"]["json_schema"]["schema"] == TEXT_SCHEMA
     assert payload["provider"]["require_parameters"] is True
     await provider.close()
 
@@ -71,7 +71,7 @@ async def test_openrouter_never_uses_sap_endpoint_or_key_and_requires_schema():
 async def test_incomplete_or_invalid_outputs_rejected(kind, body):
     provider = OpenAICompatibleProvider(config(kind), httpx.MockTransport(lambda request: httpx.Response(200, json=body)))
     with pytest.raises(Exception):
-        await provider.ask("Quelle", TITLE_SCHEMA)
+        await provider.ask("Quelle", TEXT_SCHEMA)
     await provider.close()
 
 
@@ -84,7 +84,7 @@ async def test_auth_error_redacted_and_not_retried():
     conf["max_retries"] = 2
     provider = OpenAICompatibleProvider(conf, httpx.MockTransport(respond))
     with pytest.raises(ValueError) as exc:
-        await provider.ask("Quelle", TITLE_SCHEMA)
+        await provider.ask("Quelle", TEXT_SCHEMA)
     assert "401" in str(exc.value) and "fake-sap" not in str(exc.value) and "PRIVATE" not in str(exc.value)
     assert len(calls) == 1
     await provider.close()

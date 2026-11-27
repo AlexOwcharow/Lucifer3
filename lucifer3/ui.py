@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTabWidget,
     QTextBrowser,
@@ -33,10 +34,10 @@ from lucifer3.storage import Store, atomic_bytes
 STYLE = """
 QWidget {background:#171a24;color:#e8eaf3;font-family:-apple-system;font-size:13px;}
 QMainWindow {background:#171a24;}
-QLabel#brand {font-size:30px;font-weight:750;color:#ff7085;}
+QLabel#brand {font-size:23px;font-weight:750;color:#ff7085;}
 QLabel#subtitle {color:#969db3;font-size:13px;}
-QLabel#status {color:#9ba6c3;padding:10px;background:#1d2130;border-radius:8px;}
-QPushButton {background:#2a3043;border:1px solid #3b435b;border-radius:7px;padding:9px 13px;}
+QLabel#status {color:#9ba6c3;padding:5px 8px;background:#1d2130;border-radius:6px;}
+QPushButton {background:#2a3043;border:1px solid #3b435b;border-radius:7px;padding:6px 10px;}
 QPushButton:hover {background:#373f57;}
 QPushButton:disabled {color:#62697e;background:#202534;}
 QPushButton#primary {background:#df536b;color:white;border:0;font-weight:650;}
@@ -44,17 +45,64 @@ QPushButton#primary:hover {background:#ef647a;}
 QPushButton#danger {color:#ff92a1;border-color:#703444;}
 QComboBox,QLineEdit,QPlainTextEdit,QTextBrowser {background:#202534;border:1px solid #333c52;
 border-radius:6px;padding:6px;selection-background-color:#594571;}
+QComboBox {padding-right:26px;min-height:22px;combobox-popup:0;}
+QComboBox::drop-down {width:24px;border:0;}
+QComboBox::down-arrow {image:none;}
+QComboBox QAbstractItemView {background:#202534;color:#e8eaf3;border:1px solid #66738f;
+ selection-background-color:#594571;outline:0;padding:3px;}
+QComboBox QAbstractItemView::item {min-height:28px;padding:4px 8px;}
 QListWidget {background:#1d2130;border:1px solid #30374b;border-radius:8px;outline:none;}
 QListWidget::item {padding:11px;border-bottom:1px solid #282e40;}
 QListWidget::item:selected {background:#40354e;color:#fff;border-left:3px solid #ff7085;}
 QTabWidget::pane {border:0;}
-QTabBar::tab {background:#202534;color:#9fa8c0;padding:12px 24px;margin-right:5px;border-radius:6px;}
+QTabBar::tab {background:#202534;color:#9fa8c0;padding:8px 18px;margin-right:5px;border-radius:6px;}
 QTabBar::tab:selected {background:#3e3249;color:#ffd1d9;}
-QSplitter::handle {background:#30374b;}
-QCheckBox {spacing:8px;padding:5px;}
-QCheckBox::indicator {width:18px;height:18px;}
+QSplitter::handle {background:#66738f;border:1px solid #8390ab;border-radius:3px;}
+QSplitter::handle:hover {background:#ff7085;}
+QScrollBar:vertical {background:#202534;width:14px;margin:0;}
+QScrollBar:horizontal {background:#202534;height:14px;margin:0;}
+QScrollBar::handle {background:#8390ab;border:2px solid #202534;border-radius:6px;min-width:26px;min-height:26px;}
+QScrollBar::handle:hover {background:#ff7085;}
+QScrollBar::add-line,QScrollBar::sub-line {width:0;height:0;}
+QScrollBar::add-page,QScrollBar::sub-page {background:none;}
+QSlider::groove:horizontal {height:6px;background:#66738f;border-radius:3px;}
+QSlider::handle:horizontal {width:18px;margin:-6px 0;background:#ff7085;border-radius:9px;}
+QCheckBox {spacing:7px;padding:1px;}
+QCheckBox::indicator {width:24px;height:24px;}
+QCheckBox::indicator:unchecked {background:#202534;border:1px solid #8390ab;border-radius:4px;}
+QCheckBox::indicator:unchecked:hover {border:1px solid #ff7085;}
 QToolTip {color:#fff;background:#30374b;border:1px solid #555;}
 """
+
+
+class ComboBox(QComboBox):
+    """Keep popup labels readable even when the closed control is compact."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(12)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#b5bfd6" if self.isEnabled() else "#62697e"), 2))
+        x, y = self.width() - 15, self.height() // 2
+        painter.drawLine(x - 4, y - 2, x, y + 2)
+        painter.drawLine(x, y + 2, x + 4, y - 2)
+
+    def showPopup(self):
+        width = max((self.fontMetrics().horizontalAdvance(self.itemText(i))
+                     for i in range(self.count())), default=0) + 60
+        self.view().setMinimumWidth(max(self.width(), width))
+        super().showPopup()
+
+
+def splitter(orientation=Qt.Orientation.Horizontal):
+    widget = QSplitter(orientation)
+    widget.setHandleWidth(8)
+    widget.setChildrenCollapsible(False)
+    return widget
 
 
 def button(text, callback, primary=False, danger=False):
@@ -107,8 +155,8 @@ class MainWindow(QMainWindow):
         root = QWidget()
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(24, 20, 24, 16)
-        layout.setSpacing(16)
+        layout.setContentsMargins(12, 8, 12, 6)
+        layout.setSpacing(6)
         header = QHBoxLayout()
         brand = QLabel("LUCIFER 3")
         brand.setObjectName("brand")
@@ -121,7 +169,7 @@ class MainWindow(QMainWindow):
         header.addWidget(button("Projektordner", self.open_folder))
         layout.addLayout(header)
         toolbar = QHBoxLayout()
-        self.project_combo = QComboBox()
+        self.project_combo = ComboBox()
         self.project_combo.setMinimumWidth(250)
         self.project_combo.currentIndexChanged.connect(self.project_changed)
         toolbar.addWidget(self.project_combo, 1)
@@ -129,8 +177,6 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(self.import_button)
         self.resume_import_button = button("Import fortsetzen", lambda: self.start_job("import"))
         toolbar.addWidget(self.resume_import_button)
-        self.title_button = button("Titel prüfen (2–4)", lambda: self.start_job("titles"))
-        toolbar.addWidget(self.title_button)
         self.generate_button = button("Generieren / Fortsetzen", self.generate_clicked, primary=True)
         toolbar.addWidget(self.generate_button)
         self.cancel_button = button("Abbrechen", self.cancel_job, danger=True)
@@ -138,8 +184,8 @@ class MainWindow(QMainWindow):
         layout.addLayout(toolbar)
         self.tabs = QTabWidget()
         self.tabs.currentChanged.connect(self.tab_changed)
-        self.build_slides_tab()
         self.build_images_tab()
+        self.build_slides_tab()
         self.build_cards_tab()
         layout.addWidget(self.tabs, 1)
         self.status = QLabel("PDF importieren oder ein gespeichertes Projekt öffnen.")
@@ -150,20 +196,24 @@ class MainWindow(QMainWindow):
     def build_slides_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        hint = QLabel("1  ·  Quelle prüfen     Seite 1 bleibt ausgeschlossen. Seiten 2–4 werden einzeln anhand des Inhalts geprüft.")
+        layout.setContentsMargins(0, 6, 0, 0)
+        layout.setSpacing(5)
+        hint = QLabel("2  ·  Quelle prüfen — Seite 1 ist standardmäßig ausgeschlossen, kann aber eingeschlossen werden.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        split = QSplitter()
+        split = splitter()
         self.slides_list = QListWidget()
         self.slides_list.setMinimumWidth(240)
         self.slides_list.currentRowChanged.connect(self.slide_changed)
         split.addWidget(self.slides_list)
         detail = QWidget()
         col = QVBoxLayout(detail)
+        col.setContentsMargins(6, 0, 0, 0)
+        col.setSpacing(4)
         self.slide_reason = QLabel()
         self.slide_reason.setWordWrap(True)
         col.addWidget(self.slide_reason)
-        self.skip_checkbox = QCheckBox("Diese Folie für Text UND Image Occlusion ausschließen")
+        self.skip_checkbox = QCheckBox("Diese Folie für Text UND Image Occlusion ausschließen  [⌘E]")
         self.skip_checkbox.toggled.connect(self.skip_changed)
         col.addWidget(self.skip_checkbox)
         self.slide_canvas = BoxCanvas()
@@ -175,22 +225,26 @@ class MainWindow(QMainWindow):
         split.addWidget(detail)
         split.setSizes([280, 1000])
         layout.addWidget(split, 1)
-        self.tabs.addTab(tab, "1 · Folien")
+        self.tabs.addTab(tab, "2 · Folien")
 
     def build_images_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        layout.setContentsMargins(0, 6, 0, 0)
+        layout.setSpacing(5)
         top = QHBoxLayout()
-        hint = QLabel("2  ·  Bilder für Image Occlusion wählen — Änderungen werden sofort gespeichert")
+        hint = QLabel("1  ·  Bilder für Image Occlusion wählen — Änderungen werden sofort gespeichert")
         top.addWidget(hint, 1)
         self.use_all_button = button("Alle verwenden  ⌘⇧A", self.use_all)
         top.addWidget(self.use_all_button)
         layout.addLayout(top)
-        split = QSplitter()
+        split = splitter()
         left = QWidget()
         lc = QVBoxLayout(left)
-        self.image_filter = QComboBox()
-        self.image_filter.addItems(["Alle verfügbaren Bilder", "Nur ausgewählte Bilder"])
+        lc.setContentsMargins(0, 0, 4, 0)
+        lc.setSpacing(4)
+        self.image_filter = ComboBox()
+        self.image_filter.addItems(["Alle verfügbaren Bilder", "Nur ausgewählte Bilder", "Ganze Folie", "Extrahierte Bilder"])
         self.image_filter.currentIndexChanged.connect(self.image_filter_changed)
         lc.addWidget(self.image_filter)
         self.images_list = QListWidget()
@@ -203,19 +257,22 @@ class MainWindow(QMainWindow):
         split.addWidget(left)
         middle = QWidget()
         mc = QVBoxLayout(middle)
+        mc.setContentsMargins(4, 0, 4, 0)
+        mc.setSpacing(4)
         self.image_selected = QCheckBox("Für Image Occlusion verwenden  [Leertaste]")
         self.image_selected.toggled.connect(self.image_selection_changed)
         mc.addWidget(self.image_selected)
         controls = QHBoxLayout()
-        self.grouping = QComboBox()
+        self.grouping = ComboBox()
         for label, value in [("1 · Einzelne Elemente", "individual"), ("2 · Eine gemeinsame Box", "all"),
                              ("3 · Zusammengehörige Gruppen", "related"), ("4 · Eigene Vorgabe", "custom")]:
             self.grouping.addItem(label, value)
         self.grouping.currentIndexChanged.connect(self.grouping_changed)
         controls.addWidget(self.grouping, 1)
-        self.reveal = QComboBox()
+        self.reveal = ComboBox()
         self.reveal.addItem("Ein Ziel verdecken", "one")
         self.reveal.addItem("Alle verdecken, eines zeigen", "all")
+        self.reveal.setCurrentIndex(1)
         self.reveal.currentIndexChanged.connect(self.reveal_changed)
         controls.addWidget(self.reveal, 1)
         mc.addLayout(controls)
@@ -242,8 +299,10 @@ class MainWindow(QMainWindow):
         split.addWidget(middle)
         right = QWidget()
         rc = QVBoxLayout(right)
+        rc.setContentsMargins(4, 0, 0, 0)
+        rc.setSpacing(4)
         rc.addWidget(QLabel("Boxinhalt & eigenständiger Kontext"))
-        self.box_combo = QComboBox()
+        self.box_combo = ComboBox()
         self.box_combo.currentIndexChanged.connect(self.box_combo_changed)
         rc.addWidget(self.box_combo)
         self.image_context = plain(80)
@@ -261,32 +320,36 @@ class MainWindow(QMainWindow):
             rc.addWidget(editor)
             editor.textChanged.connect(lambda f=field, e=editor: self.box_text_changed(f, e.toPlainText()))
         rc.addStretch()
-        warning = QLabel("AI-Boxen sind Vorschläge. Nach Box-/Auswahländerungen die Folie erneut generieren, damit Textausschlüsse aktuell sind.")
+        warning = QLabel("AI-Boxen sind Vorschläge. ‚Boxen neu vorschlagen‘ ersetzt nur dieses Bild und seine Bildkarten, nicht die Textkarten. Dabei können Dopplungen entstehen.")
         warning.setWordWrap(True)
         rc.addWidget(warning)
         split.addWidget(right)
-        split.setSizes([240, 690, 290])
+        split.setSizes([210, 780, 260])
         layout.addWidget(split, 1)
-        self.tabs.addTab(tab, "2 · Bildauswahl & Boxen")
+        self.tabs.addTab(tab, "1 · Image Occlusion")
 
     def build_cards_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        layout.setContentsMargins(0, 6, 0, 0)
+        layout.setSpacing(5)
         toolbar = QHBoxLayout()
         toolbar.addWidget(QLabel("3  ·  Jede Karte mit der Quelle prüfen, bearbeiten und freigeben"), 1)
-        self.card_filter = QComboBox()
+        self.card_filter = ComboBox()
         self.card_filter.addItems(["Alle Karten", "Noch nicht freigegeben", "Image Occlusion", "Textkarten"])
         self.card_filter.currentIndexChanged.connect(self.card_filter_changed)
         toolbar.addWidget(self.card_filter)
         self.export_button = button("Anki exportieren (.apkg)", self.export_clicked, primary=True)
         toolbar.addWidget(self.export_button)
         layout.addLayout(toolbar)
-        split = QSplitter()
+        split = splitter()
         self.cards_list = QListWidget()
         self.cards_list.currentRowChanged.connect(self.card_changed)
         split.addWidget(self.cards_list)
         right = QWidget()
         col = QVBoxLayout(right)
+        col.setContentsMargins(6, 0, 0, 0)
+        col.setSpacing(4)
         flags = QHBoxLayout()
         self.included = QCheckBox("Im Deck enthalten")
         self.included.toggled.connect(lambda value: self.card_flag("included", value))
@@ -301,17 +364,31 @@ class MainWindow(QMainWindow):
         self.card_status = QLabel()
         self.card_status.setWordWrap(True)
         col.addWidget(self.card_status)
-        self.question_edit = plain(95)
-        self.answer_edit = plain(120)
+        self.question_edit = QPlainTextEdit()
+        self.answer_edit = QPlainTextEdit()
         self.question_edit.textChanged.connect(lambda: self.card_text_changed("question", self.question_edit.toPlainText()))
         self.answer_edit.textChanged.connect(lambda: self.card_text_changed("answer", self.answer_edit.toPlainText()))
-        col.addWidget(QLabel("Frage · eigenständig, kein Cloze"))
-        col.addWidget(self.question_edit)
-        col.addWidget(QLabel("Antwort · kompakt, nur PDF-Inhalt"))
-        col.addWidget(self.answer_edit)
+        self.review_split = splitter(Qt.Orientation.Vertical)
+        for label, editor in [("Frage · eigenständig, kein Cloze", self.question_edit),
+                              ("Antwort · kompakt, nur PDF-Inhalt", self.answer_edit)]:
+            panel = QWidget()
+            panel.setMinimumHeight(32)
+            panel_layout = QVBoxLayout(panel)
+            panel_layout.setContentsMargins(0, 0, 0, 0)
+            panel_layout.setSpacing(2)
+            panel_layout.addWidget(QLabel(label))
+            editor.setMinimumHeight(12)
+            editor.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+            panel_layout.addWidget(editor, 1)
+            self.review_split.addWidget(panel)
         self.preview = QTextBrowser()
         self.preview.setOpenExternalLinks(False)
-        col.addWidget(self.preview, 1)
+        self.preview.setMinimumHeight(24)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.review_split.addWidget(self.preview)
+        self.review_split.setSizes([110, 140, 400])
+        self.review_split.splitterMoved.connect(self.review_sizes_changed)
+        col.addWidget(self.review_split, 1)
         self.evidence = QLabel()
         self.evidence.setWordWrap(True)
         self.evidence.setTextFormat(Qt.TextFormat.PlainText)
@@ -325,14 +402,15 @@ class MainWindow(QMainWindow):
         buttons.addWidget(self.regenerate_slide_button)
         col.addLayout(buttons)
         split.addWidget(right)
-        split.setSizes([350, 900])
+        split.setSizes([280, 1000])
         layout.addWidget(split, 1)
         self.tabs.addTab(tab, "3 · Kartenprüfung")
 
     def build_shortcuts(self):
         self.shortcuts = []
         for key, callback in [("Ctrl+O", self.import_pdf), ("Ctrl+Shift+A", self.use_all),
-                              ("Ctrl+Return", self.approve_current), ("Ctrl+.", self.cancel_job)]:
+                              ("Ctrl+Return", self.approve_current), ("Ctrl+.", self.cancel_job),
+                              ("Ctrl+E", self.toggle_current_slide)]:
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.activated.connect(callback)
             self.shortcuts.append(shortcut)
@@ -342,7 +420,7 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, watched, event):
         from PySide6.QtCore import QEvent
-        if event.type() == QEvent.Type.KeyPress and self.tabs.currentIndex() == 1:
+        if event.type() == QEvent.Type.KeyPress and self.tabs.currentIndex() == 0:
             key = event.key()
             if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
                 self.navigate_image(-1 if key == Qt.Key.Key_Left else 1)
@@ -404,6 +482,7 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(self.store.meta("tab", 0))
         self.image_filter.setCurrentIndex(self.store.meta("image_filter", 0))
         self.card_filter.setCurrentIndex(self.store.meta("card_filter", 0))
+        self.review_split.setSizes(self.store.meta("review_sizes", [110, 140, 400]))
         self.loading = False
         self.refresh()
 
@@ -419,12 +498,14 @@ class MainWindow(QMainWindow):
                 self.load_projects(path)
                 self.start_job("import")
 
-    def start_job(self, kind, only_slides=None):
+    def start_job(self, kind, only_slides=None, image_id=None):
         if not self.store or self.busy():
             return
         selected_provider = self.store.meta("provider", credentials()["provider"])
         config = credentials(selected_provider)
         config["model"] = self.store.meta(f"model_{selected_provider}", config["model"])
+        if image_id:
+            config["image_id"] = image_id
         if kind != "import" and not config["api_key"]:
             key_name = {"sap": "LUCIFER_API_KEY", "openrouter": "OPENROUTER_API_KEY",
                         "anthropic": "ANTHROPIC_API_KEY"}[selected_provider]
@@ -435,7 +516,9 @@ class MainWindow(QMainWindow):
             return
         if self.guarded(lambda: self.jobs.start(kind, config, only_slides)) is None and not self.busy():
             return
-        self.status.setText("Import läuft …" if kind == "import" else "Generierung läuft · bis zu fünf Folien parallel · ⌘. bricht ab")
+        self.status.setText("Import läuft …" if kind == "import" else
+                            "Boxen werden vorgeschlagen · Textkarten bleiben unverändert · ⌘. bricht ab" if kind == "boxes" else
+                            "Generierung läuft · bis zu fünf Folien parallel · ⌘. bricht ab")
         self.refresh()
 
     def generate_clicked(self):
@@ -467,8 +550,7 @@ class MainWindow(QMainWindow):
             elif failed:
                 self.status.setText(f"{len(failed)} Folien mit Fehlern — Details unter Folien; andere Ergebnisse sind gespeichert.")
             elif result["kind"] == "import" and result["state"] == "complete":
-                self.status.setText("PDF importiert · Titel prüfen, Bilder auswählen, danach generieren.")
-                # No surprise API costs before consent: title detection is an explicit action.
+                self.status.setText("PDF importiert · Bilder auswählen, Folien prüfen, danach generieren.")
             return
         if result:
             signature = tuple((s["id"], s["state"]) for s in self.store.rows("SELECT id,state FROM slides ORDER BY id"))
@@ -486,8 +568,7 @@ class MainWindow(QMainWindow):
         for slide in self.slide_data:
             state = "ausgeschlossen" if slide["skipped"] else {"pending": "offen", "running": "läuft",
                     "complete": "fertig", "failed": "Fehler"}.get(slide["state"], slide["state"])
-            marker = " · Titel ungeprüft" if slide["title_state"] == "unchecked" else ""
-            self.slides_list.addItem(f"Seite {slide['id']} · {state}{marker}")
+            self.slides_list.addItem(f"Seite {slide['id']} · {state}")
         saved_slide = self.store.meta("selected_slide", 2)
         self.slides_list.setCurrentRow(next((i for i, s in enumerate(self.slide_data) if s["id"] == saved_slide), 0))
         self.loading = False
@@ -511,6 +592,10 @@ class MainWindow(QMainWindow):
                                              WHERE s.skipped=0 ORDER BY i.slide_id,i.kind,i.id""")
         if self.image_filter.currentIndex() == 1:
             self.image_data = [i for i in self.image_data if i["selected"]]
+        elif self.image_filter.currentIndex() == 2:
+            self.image_data = [i for i in self.image_data if i["kind"] == "slide"]
+        elif self.image_filter.currentIndex() == 3:
+            self.image_data = [i for i in self.image_data if i["kind"] == "embedded"]
         self.images_list.clear()
         for image in self.image_data:
             kind = "Ganze Folie (auch Vektorgrafiken)" if image["kind"] == "slide" else image["id"]
@@ -545,7 +630,7 @@ class MainWindow(QMainWindow):
         exists, busy = self.store is not None, self.busy()
         for widget in (self.project_combo, self.import_button):
             widget.setEnabled(not busy)
-        for widget in (self.generate_button, self.title_button, self.use_all_button,
+        for widget in (self.generate_button, self.use_all_button,
                        self.image_selected, self.grouping, self.reveal, self.instruction,
                        self.regenerate_button, self.image_context, self.box_question, self.box_answer,
                        self.box_evidence, self.add_box_button, self.delete_box_button,
@@ -557,14 +642,21 @@ class MainWindow(QMainWindow):
         self.resume_import_button.setVisible(exists and not self.store.meta("import_complete", False))
         self.resume_import_button.setEnabled(exists and not busy)
         self.skip_checkbox.setEnabled(exists and not busy and bool(self.slide_data)
-                                      and self.slides_list.currentRow() >= 0
-                                      and self.slide_data[self.slides_list.currentRow()]["id"] != 1)
+                                      and self.slides_list.currentRow() >= 0)
         self.approved.setEnabled(exists and not busy and self.current_card is not None
                                  and self.current_card["slide_state"] == "complete" and not self.current_card["skipped"])
 
     def tab_changed(self, index):
         if self.store and not self.loading:
             self.store.set_meta("tab", index)
+
+    def review_sizes_changed(self, *_):
+        if self.store and not self.loading:
+            self.store.set_meta("review_sizes", self.review_split.sizes())
+
+    def toggle_current_slide(self):
+        if self.tabs.currentIndex() == 1 and self.skip_checkbox.isEnabled():
+            self.skip_checkbox.toggle()
 
     def slide_changed(self, index):
         if self.loading or not 0 <= index < len(self.slide_data):
@@ -600,7 +692,7 @@ class MainWindow(QMainWindow):
         image = self.current_image
         self.image_selected.setChecked(bool(image and image["selected"]))
         self.grouping.setCurrentIndex(self.grouping.findData(image["grouping"]) if image else 0)
-        self.reveal.setCurrentIndex(self.reveal.findData(image["reveal"]) if image else 0)
+        self.reveal.setCurrentIndex(self.reveal.findData(image["reveal"] if image else "all"))
         self.instruction.setText(image["instruction"] if image else "")
         self.image_context.setPlainText(image["context"] if image else "")
         self.image_canvas.load(self.store.root / image["path"] if image else None,
@@ -628,7 +720,7 @@ class MainWindow(QMainWindow):
         self.update_enabled()
 
     def use_all(self):
-        if not self.store or self.busy() or self.tabs.currentIndex() != 1:
+        if not self.store or self.busy() or self.tabs.currentIndex() != 0:
             return
         if QMessageBox.question(self, "Alle verwenden", "Alle extrahierten Einzelbilder verwenden?\n"
                                 "Wo keine Einzelbilder vorliegen, wird die ganze Folie verwendet.\n"
@@ -716,11 +808,13 @@ class MainWindow(QMainWindow):
     def regenerate_boxes(self):
         if not self.current_image or self.busy():
             return
-        if QMessageBox.question(self, "Boxen ersetzen", "Die gespeicherten Boxen dieses Bildes ersetzen und seine Folie neu generieren?\n"
+        if not self.current_image["selected"]:
+            QMessageBox.information(self, "Bild auswählen", "Bitte zuerst ‚Für Image Occlusion verwenden‘ aktivieren.")
+            return
+        if QMessageBox.question(self, "Boxen ersetzen", "Nur die Boxen und Bildkarten dieses Bildes neu vorschlagen?\n"
+                                "Textkarten bleiben unverändert; Informationen können sich doppeln.\n"
                                 "Andere Bilder behalten ihre Boxen. API-Kosten entstehen.") == QMessageBox.StandardButton.Yes:
-            iid, sid = self.current_image["id"], self.current_image["slide_id"]
-            self.guarded(lambda: self.store.update_image(iid, selected=1, boxes=[], exclusions=[], context=""))
-            self.start_job("generate", [sid])
+            self.start_job("boxes", image_id=self.current_image["id"])
 
     def card_filter_changed(self, index):
         if self.store and not self.loading:
@@ -740,6 +834,7 @@ class MainWindow(QMainWindow):
         self.evidence.setText(f"Quelle: Seite {card['slide_id']} · {card['evidence']}" if card else "")
         self.card_status.setText("Veralteter Entwurf: Folie erneut generieren, bevor diese Karte exportiert werden kann."
                                  if card and card["slide_state"] != "complete" else "")
+        self.card_status.setVisible(bool(self.card_status.text()))
         self.loading = False
         if card:
             self.store.set_meta("selected_card", card["id"])
@@ -804,7 +899,7 @@ class MainWindow(QMainWindow):
     def show_card_source(self):
         if self.current_card:
             sid = self.current_card["slide_id"]
-            self.tabs.setCurrentIndex(0)
+            self.tabs.setCurrentIndex(1)
             self.slides_list.setCurrentRow(next(i for i, s in enumerate(self.slide_data) if s["id"] == sid))
 
     def regenerate_slide(self):
@@ -839,10 +934,11 @@ class MainWindow(QMainWindow):
     def settings(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("Einstellungen · lokal gespeichert")
-        dialog.setMinimumWidth(560)
+        dialog.setMinimumWidth(640)
         layout = QVBoxLayout(dialog)
         form = QFormLayout()
-        provider = QComboBox()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        provider = ComboBox()
         for label, value in [("SAP-Proxy · Responses API", "sap"), ("OpenRouter", "openrouter"),
                              ("Anthropic direkt (optional)", "anthropic")]:
             provider.addItem(label, value)
@@ -859,7 +955,7 @@ class MainWindow(QMainWindow):
             model.setText(model_values[previous[0]])
         provider.currentIndexChanged.connect(provider_changed)
         form.addRow("Modell (pro Anbieter)", model)
-        granularity = QComboBox()
+        granularity = ComboBox()
         for label, value in [("Ausgewogen (empfohlen)", "balanced"), ("Kompakt / stärker bündeln", "compact"),
                              ("Detaillierter, nicht atomar", "detailed")]:
             granularity.addItem(label, value)
@@ -870,12 +966,7 @@ class MainWindow(QMainWindow):
         form.addRow("Deckname", name)
         layout.addLayout(form)
         env_path = home() / ".env"
-        info = QLabel(f"API-Schlüssel bleibt ausschließlich in deiner .env, nie in Projekten oder im Export.\n"
-                      f"Desktop-Konfiguration: {env_path}\n"
-                      "Entwicklung: zusätzlich .env im Repository. Desktop-.env hat Vorrang.\n"
-                      "PDF-Inhalte/Bilder werden nur bei bestätigten Modellaktionen an den gewählten Anbieter gesendet.\n"
-                      "SAP: LUCIFER_BASE_URL, LUCIFER_API_KEY · OpenRouter: OPENROUTER_API_KEY\n"
-                      "Keine Telemetrie. Antworten bleiben auf Deutsch.")
+        info = QLabel(f"Desktop-Konfiguration: {env_path}")
         info.setWordWrap(True)
         layout.addWidget(info)
         def open_env():

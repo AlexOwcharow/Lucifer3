@@ -19,8 +19,7 @@ No imports from the prior applications. UI reads snapshots from SQLite every
 - Slide: `pending → running → complete | failed`. Cancellation/recovery resets
   only `running → pending`; completed checkpoints survive. Input changes mark
   the slide pending and unapprove its old snapshot.
-- Early title: `unchecked → content | title`; manual skip actions produce
-  `manual`, so later AI checks do not undo explicit choices. Page 1 is immutable.
+- Page 1 starts excluded; every page's exclusion is editable by the user.
 - Card: unapproved draft → approved after review. Question/answer edits clear
   approval without changing its ID. Inclusion is independent of approval.
 
@@ -41,6 +40,14 @@ not garbage-collected, avoiding accidental deletion of user-visible checkpoints.
 Box results checkpoint per image; cards publish per slide. A failure later in a
 slide reuses completed box proposals on explicit resume but does not publish a
 partial card set. AI cannot use an unknown or selected IO image in text cards.
+
+The separate `boxes` job replaces only the selected image's boxes/context/exclusions
+and its occlusion cards in one fenced transaction. It never calls text generation,
+changes slide state, or edits text cards/approvals. Duplicated facts are possible.
+Failure/cancellation preserves the complete previous image snapshot.
+
+Schema v2 upgrades v1 projects atomically, retains exclusions/media/cards and reveal
+choices, switches saved tab indices, and defaults new images to hide-all/reveal-one.
 
 ## Provider boundary
 

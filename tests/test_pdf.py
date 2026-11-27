@@ -13,7 +13,8 @@ def test_pdf_text_images_render_and_idempotent_resume(tmp_path, pdf):
     assert store.meta("page_count") == 7
     slides = store.rows("SELECT * FROM slides ORDER BY id")
     assert slides[0]["skipped"] == 1
-    assert [s["title_state"] for s in slides[1:4]] == ["unchecked"] * 3
+    assert all(not s["skipped"] for s in slides[1:])
+    assert all(i["reveal"] == "all" for i in store.rows("SELECT * FROM images"))
     assert "Fachkonzept 2" in slides[1]["text"]
     assert len(store.rows("SELECT * FROM images")) == 14
     assert all((store.root / slide["render"]).exists() for slide in slides)

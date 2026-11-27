@@ -4,8 +4,8 @@ import re
 
 import pytest
 
-from lucifer3.generation import classify_titles, generate
-from lucifer3.prompts import IO_SCHEMA, TEXT_SCHEMA, TITLE_SCHEMA
+from lucifer3.generation import generate, regenerate_image_boxes
+from lucifer3.prompts import IO_SCHEMA, TEXT_SCHEMA
 from lucifer3.storage import StaleRun
 from tests.conftest import add_slide, box
 
@@ -21,8 +21,6 @@ class FakeProvider:
 
     async def ask(self, prompt, schema, images=(), max_tokens=10000):
         self.calls.append((prompt, schema, images))
-        if schema == TITLE_SCHEMA:
-            return {"is_title": "Deckblatt" in prompt.split("QUELLTEXT:\n")[-1], "reason": "Inhaltlich geprüft"}
         if schema == IO_SCHEMA:
             return {"context": "Anatomie eines Neurons", "excluded_facts": ["Dendrit"],
                     "boxes": [box()], "reason": "Beschriftetes Schema"}
@@ -42,20 +40,16 @@ class FakeProvider:
             self.active -= 1
 
 
-async def test_title_checks_are_individual_text_only_and_keep_short_content(store):
+async def test_first_slide_is_optional_and_generation_has_no_preflight_calls(store):
     add_slide(store, 1)
-    add_slide(store, 2, "Deckblatt Dozent Institut Vorlesung Semester", unchecked=True)
-    add_slide(store, 3, "ATP liefert Energie.", unchecked=True)
-    add_slide(store, 4, "", unchecked=True)
-    add_slide(store, 5, "Deckblatt darf nach Seite 4 nicht pauschal geprüft werden")
+    add_slide(store, 2)
+    store.skip_slide(1, False)
     provider = FakeProvider()
-    rid = store.start_run("titles")
-    await classify_titles(store, rid, provider)
+    rid = store.start_run("generate")
+    await generate(store, rid, provider)
     assert len(provider.calls) == 2
-    assert all(not images for _, _, images in provider.calls)
-    slides = store.rows("SELECT id,skipped,title_state FROM slides ORDER BY id")
-    assert [s["skipped"] for s in slides] == [1, 1, 0, 0, 0]
-    assert slides[3]["title_state"] == "content"
+    assert all(schema == TEXT_SCHEMA for _, schema, _ in provider.calls)
+    assert len(store.cards()) == 2
 
 
 async def test_literal_batches_of_five_and_resume_completed_untouched(store):
@@ -182,3 +176,46 @@ async def test_irrelevant_slide_can_complete_with_zero_cards(store):
     assert store.rows("SELECT state,reason FROM slides")[0] == {
         "state": "complete", "reason": "Nur organisatorische Hinweise"}
     assert not store.cards()
+
+
+async def prepared_image_snapshot(store):
+    path = add_slide(store, 2)
+    store.db.execute("INSERT INTO images(id,slide_id,path,kind) VALUES ('diagram',2,?,'embedded')", (path,))
+    store.update_image("diagram", selected=1, boxes=[box("Alter Inhalt")])
+    rid = store.start_run("generate")
+    await generate(store, rid, FakeProvider())
+    store.stop_run(rid, "complete")
+    for card in store.cards():
+        store.edit_card(card["id"], approved=1)
+    return store.cards()
+
+
+async def test_box_regeneration_calls_only_vision_and_preserves_text_approvals(store):
+    before = await prepared_image_snapshot(store)
+    provider = FakeProvider()
+    rid = store.start_run("boxes")
+    await regenerate_image_boxes(store, rid, provider, "diagram")
+    store.stop_run(rid, "complete")
+    assert len(provider.calls) == 1 and provider.calls[0][1] == IO_SCHEMA
+    assert [c for c in store.cards() if c["kind"] == "text"] == [c for c in before if c["kind"] == "text"]
+    updated = [c for c in store.cards() if c["kind"] == "occlusion"][0]
+    assert updated["answer"] == "Dendrit" and not updated["approved"]
+    assert store.rows("SELECT state FROM slides")[0]["state"] == "complete"
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_box_regeneration_failure_or_cancellation_keeps_complete_snapshot(store, cancel):
+    before = await prepared_image_snapshot(store)
+    image_before = store.rows("SELECT * FROM images WHERE id='diagram'")[0]
+    rid = store.start_run("boxes")
+    class Interrupted(FakeProvider):
+        async def ask(self, *args, **kwargs):
+            if cancel:
+                store.stop_run(rid)
+                return await super().ask(*args, **kwargs)
+            raise ValueError("Network unavailable")
+    with pytest.raises(StaleRun if cancel else ValueError):
+        await regenerate_image_boxes(store, rid, Interrupted(), "diagram")
+    store.stop_run(rid, "failed")
+    assert store.cards() == before
+    assert store.rows("SELECT * FROM images WHERE id='diagram'")[0] == image_before

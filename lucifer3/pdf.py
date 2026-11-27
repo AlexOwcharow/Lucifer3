@@ -67,13 +67,11 @@ def extract(store: Store, run_id: str):
                 except Exception:
                     warnings.append("Einzelbilder nicht vollständig extrahierbar; ganze Folie ist verfügbar.")
                 candidates.append((f"p{page_id}-slide", render, "slide"))
-                title_state = "ignored" if page_id == 1 else "unchecked" if page_id <= 4 else "content"
                 with store.transaction("page-extracted", page_id, run_id):
-                    store.db.execute("""INSERT INTO slides(id,text,render,title_state,skipped,reason)
-                                        VALUES (?,?,?,?,?,?)""",
-                                     (page_id, text, render, title_state, int(page_id == 1),
-                                      "Erste Seite wird immer ignoriert." if page_id == 1 else " ".join(warnings)))
-                    store.db.executemany("INSERT INTO images(id,slide_id,path,kind) VALUES (?,?,?,?)",
+                    store.db.execute("""INSERT INTO slides(id,text,render,skipped,reason)
+                                        VALUES (?,?,?,?,?)""",
+                                     (page_id, text, render, int(page_id == 1), " ".join(warnings)))
+                    store.db.executemany("INSERT INTO images(id,slide_id,path,kind,reveal) VALUES (?,?,?,?,'all')",
                                          [(iid, page_id, path, kind) for iid, path, kind in candidates])
             finally:
                 page.close()

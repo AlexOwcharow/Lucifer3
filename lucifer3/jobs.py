@@ -10,7 +10,7 @@ import signal
 import threading
 from pathlib import Path
 
-from lucifer3.generation import classify_titles, generate
+from lucifer3.generation import generate, regenerate_image_boxes
 from lucifer3.pdf import extract
 from lucifer3.provider import create_provider
 from lucifer3.storage import Store
@@ -30,8 +30,8 @@ def worker_entry(root, run_id, kind, config, parent_pid, only_slides=None):
     async def run_ai():
         provider = create_provider(config)
         try:
-            if kind == "titles":
-                await classify_titles(store, run_id, provider)
+            if kind == "boxes":
+                await regenerate_image_boxes(store, run_id, provider, config["image_id"])
             else:
                 await generate(store, run_id, provider, only_slides)
         finally:

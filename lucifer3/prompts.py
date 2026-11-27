@@ -10,19 +10,16 @@ Sprache: Deutsch, Fachbegriffe der Quelle beibehalten. Kein externes Wissen, kei
 Unleserliche oder unvollständige Inhalte NICHT ergänzen. Keine Cloze-Texte.
 Jede Frage ist ohne Dateiname, Deckname, Nachbarfolien oder vorherige Karten eindeutig lösbar.
 Benötigte Fach-/Gegenstandskontexte explizit nennen, aber keine Antwort in die Frage verraten.
-Keine Formulierungen wie 'auf dieser Folie', 'dies', 'oben', 'wie besprochen'.
+Fragen und Antworten dürfen niemals auf die Quelle verweisen: kein 'laut Folie',
+'gemäß der Folie', 'auf dieser Folie', 'laut PDF', 'in der Vorlesung', 'wie besprochen',
+'dies' oder 'oben'. Frage direkt nach dem Fachinhalt, nicht danach, was auf einer
+Folie gesagt wurde. Lernende haben die Quelle nicht vorliegen. Nur evidence darf
+die Quelle beschreiben; Fragen und Antworten müssen eigenständig verständlich sein.
 Kompakte Antworten, ein kohärenter Lerngegenstand pro Karte, zusammengehörige Fakten bündeln.
 Nicht jeden Satz atomisieren; dichte Folien dürfen mehrere sinnvolle Karten erhalten.
 Irrelevante, rein organisatorische, dekorative oder redundante Inhalte dürfen null Karten liefern.
 Gib für jede Karte überprüfbare Belege aus genau dieser Folie an.
 """
-
-TITLE = """Prüfe diese einzelne Seite inhaltlich auf Titel-/Deckblattcharakter,
-Organisatorisches oder reine Agenda ohne prüfungsrelevanten Fachinhalt.
-Entscheide NICHT anhand von Zeilen-, Zeichen- oder Wortanzahl.
-Eine kurze Definition/Formel mit Fachinhalt ist keine Titelfolie; ein langes Deckblatt bleibt eines.
-Bei Unsicherheit beibehalten. Prüfe unabhängig von den vorherigen Seiten.
-is_title=true nur wenn diese Seite keinen lernbaren Fachinhalt hat. Begründe kurz."""
 
 OCCLUSION = """Finde sinnvoll abfragbare beschriftete Elemente im ausgewählten Bild.
 Bild-Koordinaten: x,y,w,h in [0,1], Ursprung links oben, bezogen auf GENAU dieses Bild.
@@ -66,7 +63,6 @@ def obj(properties, required=None):
 
 
 STRING = {"type": "string"}
-TITLE_SCHEMA = obj({"is_title": {"type": "boolean"}, "reason": STRING})
 BOX_SCHEMA = obj({
     **{key: {"type": "number", "minimum": 0, "maximum": 1} for key in ("x", "y", "w", "h")},
     "question": STRING, "answer": STRING, "evidence": STRING,

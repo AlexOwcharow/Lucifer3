@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 
-from lucifer3.prompts import IO_SCHEMA, OCCLUSION, TEXT, TEXT_SCHEMA, TITLE, TITLE_SCHEMA
+from lucifer3.prompts import IO_SCHEMA, OCCLUSION, TEXT, TEXT_SCHEMA
 from lucifer3.provider import validate_boxes, validate_card
 from lucifer3.storage import StaleRun, Store
 
@@ -13,16 +13,38 @@ def identity(store, *parts):
     return hashlib.sha256((store.meta("uuid", store.root.name) + "|" + "|".join(normalized)).encode()).hexdigest()
 
 
-async def classify_titles(store: Store, run_id, provider):
-    for slide in store.rows("SELECT * FROM slides WHERE id BETWEEN 2 AND 4 AND title_state='unchecked' ORDER BY id"):
-        if not slide["text"].strip():
-            result = {"is_title": False, "reason": "Kein extrahierbarer Text: sicherheitshalber behalten; manuell prüfen."}
-        else:
-            result = await provider.ask(TITLE + "\nQUELLTEXT:\n" + slide["text"], TITLE_SCHEMA, max_tokens=1000)
-        with store.transaction("title-check", slide["id"], run_id):
-            store.db.execute("UPDATE slides SET title_state=?,skipped=?,reason=? WHERE id=?",
-                             ("title" if result["is_title"] else "content", int(result["is_title"]),
-                              result["reason"], slide["id"]))
+async def propose_boxes(store, provider, image, slide):
+    result = await provider.ask(
+        OCCLUSION.format(grouping=image["grouping"], instruction=image["instruction"])
+        + "\nQUELLTEXT DER FOLIE:\n" + slide["text"], IO_SCHEMA,
+        [(f"Ausgewähltes Bild {image['id']}", store.root / image["path"])],
+    )
+    validate_boxes(result["boxes"])
+    if not result["boxes"]:
+        raise ValueError(f"{image['id']}: Keine geeigneten Boxen. {result['reason']} "
+                         "Bild abwählen oder Boxen manuell anlegen.")
+    return result
+
+
+def save_boxes(store, image_id, result):
+    store.db.execute("UPDATE images SET boxes=?,context=?,exclusions=? WHERE id=?",
+                     (json.dumps(result["boxes"], ensure_ascii=False), result["context"],
+                      json.dumps(result["excluded_facts"], ensure_ascii=False), image_id))
+
+
+async def regenerate_image_boxes(store: Store, run_id, provider, image_id):
+    image = store.rows("SELECT * FROM images WHERE id=?", (image_id,))[0]
+    slide = store.rows("SELECT * FROM slides WHERE id=?", (image["slide_id"],))[0]
+    if not image["selected"] or slide["skipped"]:
+        raise ValueError("Bitte zuerst ein Bild einer nicht ausgeschlossenen Folie auswählen.")
+    result = await propose_boxes(store, provider, image, slide)
+    # Atomic replacement: failure/cancellation keeps old boxes, cards and approvals.
+    # Text cards deliberately remain unchanged, even if exclusions now overlap.
+    with store.transaction("boxes-replaced", image_id, run_id):
+        save_boxes(store, image_id, result)
+        store.db.execute("DELETE FROM cards WHERE kind='occlusion' AND image_id=?", (image_id,))
+        for target, box in enumerate(result["boxes"]):
+            insert_card(store, box, slide["id"], "occlusion", image_id, target)
 
 
 def insert_card(store, card, slide_id, kind, image_id=None, target=None, image_side="back"):
@@ -48,19 +70,9 @@ async def generate_slide(store: Store, run_id, provider, slide):
             if boxes:
                 validate_boxes(boxes)
                 continue
-            result = await provider.ask(
-                OCCLUSION.format(grouping=image["grouping"], instruction=image["instruction"])
-                + "\nQUELLTEXT DER FOLIE:\n" + slide["text"], IO_SCHEMA,
-                [(f"Ausgewähltes Bild {image['id']}", store.root / image["path"])],
-            )
-            validate_boxes(result["boxes"])
-            if not result["boxes"]:
-                raise ValueError(f"{image['id']}: Keine geeigneten Boxen. {result['reason']} "
-                                 "Bild abwählen oder Boxen manuell anlegen.")
+            result = await propose_boxes(store, provider, image, slide)
             with store.transaction("occlusion-checkpoint", image["id"], run_id):
-                store.db.execute("UPDATE images SET boxes=?,context=?,exclusions=? WHERE id=?",
-                                 (json.dumps(result["boxes"], ensure_ascii=False), result["context"],
-                                  json.dumps(result["excluded_facts"], ensure_ascii=False), image["id"]))
+                save_boxes(store, image["id"], result)
             image.update(boxes=json.dumps(result["boxes"]), context=result["context"],
                          exclusions=json.dumps(result["excluded_facts"]))
         exclusions = [{"image_id": i["id"], "all_image_information_excluded": True,
@@ -106,7 +118,6 @@ async def generate_slide(store: Store, run_id, provider, slide):
 
 
 async def generate(store: Store, run_id, provider, only_slides=None):
-    await classify_titles(store, run_id, provider)
     slides = store.rows("SELECT * FROM slides WHERE skipped=0 AND state IN ('pending','failed') ORDER BY id")
     if only_slides is not None:
         slides = [s for s in slides if s["id"] in only_slides]

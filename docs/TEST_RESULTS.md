@@ -1,4 +1,21 @@
-# 3.0.0 verification
+# Verification
+
+## 3.0.1
+
+- `python -m pytest -q`: **59 passed**.
+- `ruff check .` and `git diff --check`: passed.
+- Synthetic UI screenshots reviewed at 1380×900 and 1050×700, including both
+  settings popups, contrast/checkbox changes and the resizable review panes.
+- Added tests for image-only regeneration through the production worker and
+  mocked SAP HTTP, unchanged text cards/approvals, atomic failed/cancelled box
+  proposals, editable page-1 exclusion, ⌘E, new image filters, outside-corner
+  resizing, persisted divider heights, dropdown widths and source-reference rejection.
+- Schema-v1 migration tested for preserved exclusions/cards/approvals/reveal
+  choices, valid foreign keys, reordered saved tabs and new-image defaults.
+- Frozen app startup and spawned PDF-worker smoke tests, ad-hoc signature
+  verification and DMG checksum verification: passed.
+
+## 3.0.0
 
 Environment: Apple Silicon arm64, macOS 27.2.1, Python 3.11.7,
 PyInstaller 6.22.3, PySide6 Essentials 6.12.0. Dependency minimum: macOS 14.

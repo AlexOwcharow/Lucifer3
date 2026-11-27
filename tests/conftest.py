@@ -61,12 +61,12 @@ def store(tmp_path):
     instance.close()
 
 
-def add_slide(store, sid, text=None, unchecked=False):
+def add_slide(store, sid, text=None):
     path = save_png(store, Image.new("RGB", (400, 300), "white"), f"slide-{sid}")
     with store.transaction("fixture"):
-        store.db.execute("INSERT INTO slides(id,text,render,title_state,skipped) VALUES (?,?,?,?,?)",
+        store.db.execute("INSERT INTO slides(id,text,render,skipped) VALUES (?,?,?,?)",
                          (sid, text if text is not None else f"Quelltext {sid}", path,
-                          "unchecked" if unchecked else "content", int(sid == 1)))
+                          int(sid == 1)))
         store.db.execute("INSERT INTO images(id,slide_id,path,kind) VALUES (?,?,?,'slide')",
                          (f"p{sid}-slide", sid, path))
     return path

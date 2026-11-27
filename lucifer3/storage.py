@@ -17,13 +17,13 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS slides (
  id INTEGER PRIMARY KEY, text TEXT NOT NULL, render TEXT NOT NULL,
- title_state TEXT NOT NULL, skipped INTEGER NOT NULL DEFAULT 0,
+ skipped INTEGER NOT NULL DEFAULT 0,
  reason TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'pending',
  error TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS images (
  id TEXT PRIMARY KEY, slide_id INTEGER NOT NULL REFERENCES slides(id),
  path TEXT NOT NULL, kind TEXT NOT NULL, selected INTEGER NOT NULL DEFAULT 0,
- grouping TEXT NOT NULL DEFAULT 'individual', reveal TEXT NOT NULL DEFAULT 'one',
+ grouping TEXT NOT NULL DEFAULT 'individual', reveal TEXT NOT NULL DEFAULT 'all',
  instruction TEXT NOT NULL DEFAULT '',
  boxes TEXT NOT NULL DEFAULT '[]', context TEXT NOT NULL DEFAULT '',
  exclusions TEXT NOT NULL DEFAULT '[]');
@@ -71,14 +71,34 @@ class Store:
         self.db = sqlite3.connect(self.root / "project.sqlite", timeout=5, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version > 1:
+        if version > 2:
             self.db.close()
             raise ValueError("Dieses Projekt wurde mit einer neueren Lucifer-Version erstellt; bitte die App aktualisieren.")
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
-        self.db.execute("PRAGMA user_version=1")
+        if version == 1:
+            # Remove the obsolete column without altering saved exclusions/cards.
+            self.db.execute("PRAGMA foreign_keys=OFF")
+            try:
+                with self.transaction("schema-upgrade"):
+                    self.db.execute("ALTER TABLE slides DROP COLUMN title_state")
+                    # SQLite cannot alter a column default. Rebuild just this table;
+                    # keep existing reveal choices and all card/media references.
+                    image_schema = SCHEMA.split("CREATE TABLE IF NOT EXISTS images (")[1].split(";")[0]
+                    self.db.execute("CREATE TABLE images_new (" + image_schema)
+                    self.db.execute("INSERT INTO images_new SELECT * FROM images")
+                    self.db.execute("DROP TABLE images")
+                    self.db.execute("ALTER TABLE images_new RENAME TO images")
+                    old_tab = self.meta("tab")
+                    if old_tab in (0, 1):
+                        self.db.execute("UPDATE meta SET value=? WHERE key='tab'", (json.dumps(1 - old_tab),))
+                    self.db.execute("PRAGMA user_version=2")
+            finally:
+                self.db.execute("PRAGMA foreign_keys=ON")
+        else:
+            self.db.execute("PRAGMA user_version=2")
 
     def close(self):
         self.db.close()
@@ -207,11 +227,7 @@ class Store:
     def skip_slide(self, slide_id, skipped):
         with self.transaction("skip-slide", slide_id):
             self._editable()
-            if slide_id == 1 and not skipped:
-                raise ValueError("The first page is always ignored")
             self.db.execute("UPDATE slides SET skipped=? WHERE id=?", (int(skipped), slide_id))
-            if 2 <= slide_id <= 4:
-                self.db.execute("UPDATE slides SET title_state='manual' WHERE id=?", (slide_id,))
             self.invalidate_slide(slide_id)
 
     def edit_card(self, card_id, **fields):

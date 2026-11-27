@@ -46,31 +46,33 @@ Credentials never go into the project database, cards, deck or release.
 ## Workflow
 
 1. **PDF importieren.** Extraction runs locally. Import progress is checkpointed
-   per page and can resume. Page 1 is always excluded.
-2. **Titel prüfen (2–4).** Each early page is checked independently for title /
-   organizational content using its text, not character counts or extra vision
-   calls. No extractable text? Keep it and inspect manually. You may change the
-   shared exclusion checkbox for any page except page 1.
-3. **Bildauswahl & Boxen.** Browse all embedded pictures and whole-slide
+   per page and can resume. Page 1 is excluded by default, not locked.
+2. **Image Occlusion (first tab).** Browse all embedded pictures and whole-slide
    alternatives (including vector diagrams). Select which get image occlusion.
    Set individual elements, one shared box, related groups, or a custom instruction.
    **Alle verwenden** selects embedded pictures, or whole slides where none exist;
-   inspect the selection because this can include decorative images.
-4. **Generieren / Fortsetzen.** Confirm the image selection and API costs. Title
-   checks not yet done run first. Exactly five slides at most are processed in each
+    inspect the selection because this can include decorative images.
+   Filter by all pictures, selected pictures, whole slides, or extracted images.
+3. **Folien (second tab).** Inspect the source and exclude/include any page with
+   the shared checkbox or **⌘E**. No automatic exclusion checks run.
+4. **Generieren / Fortsetzen.** Confirm the image selection and API costs.
+   Exactly five slides at most are processed in each
    parallel batch. Completed slides are not billed/generated again on resume.
 5. **Edit boxes.** Drag to move, drag the bottom-right corner to resize, Shift-drag
    to add. Edit each question, answer, evidence and image context. New manual boxes
    need all three text fields before generation. **Boxen neu vorschlagen** replaces
-   only this picture's boxes and regenerates its slide. After selection/box/mode
-   changes, resume generation so text exclusions and IO cards are consistent.
+   only this selected picture's boxes and image cards, preserving text cards and
+   their approvals. Duplication is possible; explicitly regenerate the slide if
+   you want updated text exclusions. Failure/cancellation keeps the old boxes.
+   Other selection/manual box/mode changes still require slide regeneration.
 6. **Kartenprüfung.** Preview the front/back, inspect source evidence and original
    slide, edit, exclude unwanted cards, and individually approve the rest.
+   Drag the horizontal dividers to resize question, answer and preview; sizes persist.
 7. **Anki exportieren.** Export approved included cards to `.apkg`, then import via
    Anki's File → Import. No image-occlusion add-on is needed. Media is bundled.
 
 **Occlusion reveal:** “Ein Ziel verdecken” hides the tested box; other labels stay
-visible. “Alle verdecken, eines zeigen” hides all boxes; the tested one is red,
+visible. “Alle verdecken, eines zeigen” (default for new images) hides all boxes; the tested one is red,
 others gray; the answer reveals the target with a green outline. Grouped elements
 share one box/card. Both modes use the same editor and exact exported preview.
 
@@ -83,6 +85,7 @@ share one box/card. Both modes use the same editor and exact exported preview.
 | Space | Toggle picture selection (list/canvas focused) |
 | 1 / 2 / 3 / 4 | Individual / all / related / custom grouping |
 | ⌘⇧A | Use all pictures, on image tab |
+| ⌘E | Toggle exclusion of viewed slide, on Folien tab |
 | Shift-drag | Draw box |
 | Delete / Backspace | Remove selected box, canvas focused |
 | ⌘/Ctrl + scroll | Image zoom |
@@ -121,8 +124,7 @@ One application instance owns a workspace at a time.
   proven equivalent.
 - AI truthfulness, relevance, exclusion compliance and box coordinates cannot be
   guaranteed by a prompt. Human approval and source review are mandatory.
-- Textless/scanned PDFs are visually read during card generation. Early title
-  classification intentionally avoids vision and needs manual review in that case.
+- Textless/scanned PDFs are visually read during card generation; inspect sources manually.
 - Extracted images can miss labels drawn as vector/text layers; choose the
   whole-slide alternative when necessary. That excludes all same-slide text.
 - Initial PDF copying and deck packaging run locally; very large exports may

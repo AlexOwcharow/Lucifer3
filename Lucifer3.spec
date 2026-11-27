@@ -1,5 +1,6 @@
 # Minimal native Qt bundle. No web engine, old project code, .env or user data.
 from PyInstaller.utils.hooks import collect_all
+from lucifer3 import __version__
 
 raw_data, raw_binaries, raw_imports = collect_all('pypdfium2_raw')
 a = Analysis(
@@ -20,6 +21,6 @@ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='Lucifer3', debug=Fals
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='Lucifer3')
 app = BUNDLE(coll, name='Lucifer3.app', icon='build/icon.icns',
              bundle_identifier='com.alexowcharow.lucifer3',
-             info_plist={'CFBundleShortVersionString': '3.0.0', 'CFBundleVersion': '3.0.0',
+              info_plist={'CFBundleShortVersionString': __version__, 'CFBundleVersion': __version__,
                          'LSMinimumSystemVersion': '14.0', 'NSHighResolutionCapable': True,
                          'NSHumanReadableCopyright': '© 2026 Lucifer 3 contributors'})

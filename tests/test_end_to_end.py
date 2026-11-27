@@ -23,9 +23,7 @@ def mock_sap_server(block=None):
             if block:
                 block.wait(15)
             schema = data["tools"][0]["parameters"]["properties"]
-            if "is_title" in schema:
-                result = {"is_title": False, "reason": "Fachinhalt"}
-            elif "boxes" in schema:
+            if "boxes" in schema:
                 result = {"context": "Neuron", "excluded_facts": ["Dendrit"], "boxes": [box()], "reason": "Schema"}
             else:
                 # Distinct questions avoid intended exact-card deduplication.
@@ -71,6 +69,17 @@ def test_pdf_to_sap_protocol_worker_to_reviewed_deck(tmp_path, pdf):
         assert sum(c["kind"] == "text" for c in cards) == 6
         for card in cards:
             store.edit_card(card["id"], approved=1)
+        original_text = [c for c in store.cards() if c["kind"] == "text"]
+        calls_before = len(requests)
+        manager.start("boxes", {**config, "image_id": embedded})
+        manager.process.join(40)
+        assert manager.poll()["state"] == "complete"
+        assert len(requests) == calls_before + 1
+        assert [c for c in store.cards() if c["kind"] == "text"] == original_text
+        for card in store.cards():
+            if card["kind"] == "occlusion":
+                assert not card["approved"]
+                store.edit_card(card["id"], approved=1)
         assert export_deck(store, tmp_path / "lecture.apkg") == 7
         assert store.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:

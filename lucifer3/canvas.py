@@ -82,8 +82,18 @@ class BoxCanvas(QGraphicsView):
             return super().mousePressEvent(event)
         p = self.normalized(event.position().toPoint())
         hit = -1
+        near = False
         if not self.drawing and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            # Test the active corner in viewport pixels BEFORE box containment:
+            # the full handle hitbox extends outside the rectangle at every zoom.
+            if 0 <= self.selected < len(self.boxes):
+                edge = self.mapFromScene(self.box_rect(self.boxes[self.selected]).bottomRight())
+                delta = event.position() - QPointF(edge)
+                if abs(delta.x()) <= 18 and abs(delta.y()) <= 18:
+                    hit, near = self.selected, True
             for index in reversed(range(len(self.boxes))):
+                if hit >= 0:
+                    break
                 b = self.boxes[index]
                 if b["x"] <= p.x() <= b["x"] + b["w"] and b["y"] <= p.y() <= b["y"] + b["h"]:
                     hit = index
@@ -93,8 +103,8 @@ class BoxCanvas(QGraphicsView):
             b = copy.deepcopy(self.boxes[hit])
             scene_p = self.mapToScene(event.position().toPoint())
             edge = self.box_rect(b).bottomRight()
-            near = abs(scene_p.x() - edge.x()) * self.transform().m11() < 14 and \
-                abs(scene_p.y() - edge.y()) * self.transform().m11() < 14
+            near = near or (abs(scene_p.x() - edge.x()) * self.transform().m11() <= 18 and
+                            abs(scene_p.y() - edge.y()) * self.transform().m11() <= 18)
             self.drag = ("resize" if near else "move", p, b)
         else:
             self.boxes.append({"x": p.x(), "y": p.y(), "w": 0.01, "h": 0.01,

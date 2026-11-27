@@ -1,9 +1,10 @@
 import json
+import sqlite3
 
 import pytest
 
 from lucifer3.generation import insert_card
-from lucifer3.storage import StaleRun, Store, atomic_bytes
+from lucifer3.storage import SCHEMA, StaleRun, Store, atomic_bytes
 from tests.conftest import add_slide, box
 
 
@@ -54,13 +55,13 @@ def test_whole_slide_and_embedded_are_mutually_exclusive(store):
     assert store.rows("SELECT id FROM images WHERE selected=1") == [{"id": "embedded"}]
 
 
-def test_inputs_locked_and_skipping_first_is_permanent(store):
+def test_inputs_locked_and_first_slide_exclusion_is_editable(store):
     add_slide(store, 1)
-    add_slide(store, 2, unchecked=True)
-    with pytest.raises(ValueError):
-        store.skip_slide(1, False)
+    add_slide(store, 2)
+    assert store.rows("SELECT skipped FROM slides WHERE id=1")[0]["skipped"] == 1
+    store.skip_slide(1, False)
+    assert store.rows("SELECT skipped FROM slides WHERE id=1")[0]["skipped"] == 0
     store.skip_slide(2, True)
-    assert store.rows("SELECT title_state FROM slides WHERE id=2")[0]["title_state"] == "manual"
     run_id = store.start_run("generate")
     with pytest.raises(RuntimeError):
         store.update_image("p2-slide", selected=1)
@@ -110,7 +111,35 @@ def test_terminal_old_worker_cannot_reset_a_new_run(store):
 
 
 def test_future_schema_not_overwritten(store):
-    store.db.execute("PRAGMA user_version=2")
+    store.db.execute("PRAGMA user_version=3")
     with pytest.raises(ValueError, match="neueren"):
         Store(store.root)
-    assert store.db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert store.db.execute("PRAGMA user_version").fetchone()[0] == 3
+
+
+def test_v1_project_migration_preserves_data_and_updates_defaults(tmp_path):
+    db = sqlite3.connect(tmp_path / "project.sqlite")
+    legacy = SCHEMA.replace("skipped INTEGER", "title_state TEXT NOT NULL, skipped INTEGER")
+    legacy = legacy.replace("reveal TEXT NOT NULL DEFAULT 'all'", "reveal TEXT NOT NULL DEFAULT 'one'")
+    db.executescript(legacy)
+    db.execute("PRAGMA user_version=1")
+    db.execute("INSERT INTO meta VALUES ('tab','0')")
+    db.execute("INSERT INTO slides(id,text,render,title_state,skipped) VALUES (1,'Quelle','image.png','ignored',0)")
+    db.execute("INSERT INTO images(id,slide_id,path,kind) VALUES ('img',1,'image.png','slide')")
+    db.execute("""INSERT INTO cards(id,slide_id,kind,question,answer,evidence,image_id,approved)
+                  VALUES ('card',1,'text','Frage','Antwort','Beleg','img',1)""")
+    db.commit()
+    db.close()
+    migrated = Store(tmp_path)
+    assert migrated.meta("tab") == 1
+    assert migrated.rows("SELECT skipped FROM slides")[0]["skipped"] == 0
+    assert migrated.cards()[0]["approved"] == 1
+    assert migrated.cards()[0]["reveal"] == "one"
+    assert not migrated.db.execute("PRAGMA foreign_key_check").fetchall()
+    migrated.db.execute("INSERT INTO images(id,slide_id,path,kind) VALUES ('new',1,'image.png','embedded')")
+    assert migrated.rows("SELECT reveal FROM images WHERE id='new'")[0]["reveal"] == "all"
+    assert "title_state" not in migrated.rows("SELECT * FROM slides")[0]
+    migrated.close()
+    reopened = Store(tmp_path)
+    assert reopened.db.execute("PRAGMA user_version").fetchone()[0] == 2
+    reopened.close()
