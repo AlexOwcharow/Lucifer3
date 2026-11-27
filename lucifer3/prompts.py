@@ -30,8 +30,8 @@ Gruppierung: {grouping}. 'individual': jedes lernbare Element einzeln;
 'related': semantisch zusammengehörige Elemente in je einer gemeinsamen Box;
 'custom': verwende die Nutzerbeschreibung. Nutzerbeschreibung: {instruction}.
 Eine Box kann mehrere Elemente abfragen; answer nennt alle verdeckten Zielinhalte kompakt.
-question benennt das konkrete System/Objekt und fragt nach dem rot markierten verdeckten Ziel,
-ohne die Lösung zu verraten. context ist ein kurzer, eigenständiger Kontext ohne Zielantworten.
+Erstelle KEINE Fragen für Image Occlusion. context beschreibt kurz und eigenständig,
+welches konkrete System/Objekt das Bild zeigt, ohne die verdeckten Zielantworten zu verraten.
 excluded_facts umfasst ALLE in diesem Bild dargestellten Informationen (auch unmaskierte),
 damit Textkarten derselben Folie diese nicht doppelt abfragen.
 Keine sichtbaren Fakten erfinden. Liefere null Boxen plus reason, falls ungeeignet/unleserlich.
@@ -65,7 +65,7 @@ def obj(properties, required=None):
 STRING = {"type": "string"}
 BOX_SCHEMA = obj({
     **{key: {"type": "number", "minimum": 0, "maximum": 1} for key in ("x", "y", "w", "h")},
-    "question": STRING, "answer": STRING, "evidence": STRING,
+    "answer": STRING, "evidence": STRING,
 })
 IO_SCHEMA = obj({"context": STRING, "excluded_facts": {"type": "array", "items": STRING},
                  "boxes": {"type": "array", "items": BOX_SCHEMA, "maxItems": 60}, "reason": STRING})

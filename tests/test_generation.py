@@ -23,7 +23,7 @@ class FakeProvider:
         self.calls.append((prompt, schema, images))
         if schema == IO_SCHEMA:
             return {"context": "Anatomie eines Neurons", "excluded_facts": ["Dendrit"],
-                    "boxes": [box()], "reason": "Beschriftetes Schema"}
+                    "boxes": [{k: v for k, v in box().items() if k != "question"}], "reason": "Beschriftetes Schema"}
         sid = int(re.search(r"Quelltext (\d+)", prompt)[1])
         self.starts.append((sid, len(self.completed)))
         self.active += 1
@@ -200,6 +200,8 @@ async def test_box_regeneration_calls_only_vision_and_preserves_text_approvals(s
     assert [c for c in store.cards() if c["kind"] == "text"] == [c for c in before if c["kind"] == "text"]
     updated = [c for c in store.cards() if c["kind"] == "occlusion"][0]
     assert updated["answer"] == "Dendrit" and not updated["approved"]
+    assert updated["question"] == ""
+    assert "question" not in IO_SCHEMA["properties"]["boxes"]["items"]["properties"]
     assert store.rows("SELECT state FROM slides")[0]["state"] == "complete"
 
 

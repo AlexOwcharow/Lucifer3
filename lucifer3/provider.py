@@ -176,20 +176,21 @@ class AnthropicProvider:
         await self.client.close()
 
 
-def validate_card(card):
-    for field in ("question", "answer", "evidence"):
+def validate_card(card, require_question=True):
+    for field in (("question", "answer", "evidence") if require_question else ("answer", "evidence")):
         if not isinstance(card.get(field), str) or not card[field].strip():
             raise ValueError(f"Karte ohne {field}")
-    if re.search(r"\{\{c\d+::", card["question"] + card["answer"], re.I):
+    question = card.get("question", "") if require_question else ""
+    if re.search(r"\{\{c\d+::", question + card["answer"], re.I):
         raise ValueError("Cloze-Karten sind nicht erlaubt")
     if re.search(r"\b(?:laut|gemäß|auf|in|aus|nach)\s+(?:(?:der|dieser|dem|diesem|den)\s+)?"
-                 r"(?:Folie[n]?|PDF|Vorlesung|Präsentation)\b", card["question"] + "\n" + card["answer"], re.I):
+                 r"(?:Folie[n]?|PDF|Vorlesung|Präsentation)\b", question + "\n" + card["answer"], re.I):
         raise ValueError("Fragen und Antworten müssen eigenständig sein, ohne Verweis auf Folie/PDF/Vorlesung.")
 
 
 def validate_boxes(boxes):
     for box in boxes:
-        validate_card(box)
+        validate_card(box, require_question=False)
         for key in ("x", "y", "w", "h"):
             value = box.get(key)
             if not isinstance(value, (int, float)) or not 0 <= value <= 1:

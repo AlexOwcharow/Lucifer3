@@ -75,16 +75,14 @@ def export_deck(store, destination: Path):
     deck = genanki.Deck(deck_id, store.meta("name", "Lucifer 3"))
     media = set()
     for card in cards:
-        validate_card(card)
+        validate_card(card, require_question=card["kind"] != "occlusion")
         front, back = card_images(store, card)
         for path in (front, back):
             if path:
                 media.add(str(path))
         def image(path):
             return f'<img src="{html.escape(path.name)}">' if path else ""
-        question = card["question"]
-        if card["kind"] == "occlusion" and card["context"]:
-            question = card["context"] + "\n" + question
+        question = card["context"] if card["kind"] == "occlusion" else card["question"]
         source = f"{store.meta('name')} · Seite {card['slide_id']}\nBeleg: {card['evidence']}"
         deck.add_note(genanki.Note(model=MODEL, guid=genanki.guid_for(card["id"]),
                                   fields=[escaped(question), escaped(card["answer"]), image(front), image(back),

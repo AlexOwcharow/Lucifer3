@@ -238,7 +238,7 @@ class Store:
             card = self.rows("SELECT * FROM cards WHERE id=?", (card_id,))[0]
             if fields.get("approved"):
                 from lucifer3.provider import validate_card
-                validate_card(card)
+                validate_card(card, require_question=card["kind"] != "occlusion")
                 slide = self.rows("SELECT state,skipped FROM slides WHERE id=?", (card["slide_id"],))[0]
                 if slide["state"] != "complete" or slide["skipped"]:
                     raise ValueError("Veraltete oder ausgeschlossene Karten sind nicht freigebbar.")

@@ -24,7 +24,8 @@ def mock_sap_server(block=None):
                 block.wait(15)
             schema = data["tools"][0]["parameters"]["properties"]
             if "boxes" in schema:
-                result = {"context": "Neuron", "excluded_facts": ["Dendrit"], "boxes": [box()], "reason": "Schema"}
+                result = {"context": "Neuron", "excluded_facts": ["Dendrit"],
+                          "boxes": [{k: v for k, v in box().items() if k != "question"}], "reason": "Schema"}
             else:
                 # Distinct questions avoid intended exact-card deduplication.
                 sid = len(requests)

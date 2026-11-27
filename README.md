@@ -55,18 +55,25 @@ Credentials never go into the project database, cards, deck or release.
    Filter by all pictures, selected pictures, whole slides, or extracted images.
 3. **Folien (second tab).** Inspect the source and exclude/include any page with
    the shared checkbox or **⌘E**. No automatic exclusion checks run.
-4. **Generieren / Fortsetzen.** Confirm the image selection and API costs.
+4. **Generieren / Fortsetzen.** The confirmation identifies start/resume, completed
+   slides and the remaining slides being generated. Confirm image selection and API costs.
    Exactly five slides at most are processed in each
    parallel batch. Completed slides are not billed/generated again on resume.
 5. **Edit boxes.** Drag to move, drag the bottom-right corner to resize, Shift-drag
-   to add. Edit each question, answer, evidence and image context. New manual boxes
-   need all three text fields before generation. **Boxen neu vorschlagen** replaces
+   to add. Edit each answer, evidence and image context. Image occlusion uses only
+   the image description, without generated questions. New manual boxes need
+   answer and evidence before generation. **Reset Zoom** fits the image again.
+   **Boxen neu vorschlagen** replaces
    only this selected picture's boxes and image cards, preserving text cards and
    their approvals. Duplication is possible; explicitly regenerate the slide if
    you want updated text exclusions. Failure/cancellation keeps the old boxes.
    Other selection/manual box/mode changes still require slide regeneration.
 6. **Kartenprüfung.** Preview the front/back, inspect source evidence and original
    slide, edit, exclude unwanted cards, and individually approve the rest.
+   Approval moves to the next card; the unapproved filter removes approved cards.
+   Search all card text (case-insensitive; all entered words must match), combined
+   with the type/review filter. **Zum Occlusion-Bild** opens the exact image and box,
+   clearing image filters as needed. Edit the shared image description there.
    Drag the horizontal dividers to resize question, answer and preview; sizes persist.
 7. **Anki exportieren.** Export approved included cards to `.apkg`, then import via
    Anki's File → Import. No image-occlusion add-on is needed. Media is bundled.
@@ -89,7 +96,8 @@ share one box/card. Both modes use the same editor and exact exported preview.
 | Shift-drag | Draw box |
 | Delete / Backspace | Remove selected box, canvas focused |
 | ⌘/Ctrl + scroll | Image zoom |
-| ⌘Return | Approve current card, on review tab |
+| ⌘Return | Approve current card and advance, on review tab |
+| ⌘F | Focus full-text card search, on review tab |
 | ⌘. | Cancel active operation |
 
 Single-key commands do not intercept typing inside text fields.

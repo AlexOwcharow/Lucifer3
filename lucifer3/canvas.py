@@ -108,7 +108,7 @@ class BoxCanvas(QGraphicsView):
             self.drag = ("resize" if near else "move", p, b)
         else:
             self.boxes.append({"x": p.x(), "y": p.y(), "w": 0.01, "h": 0.01,
-                               "question": "", "answer": "", "evidence": ""})
+                               "answer": "", "evidence": ""})
             self.selected = len(self.boxes) - 1
             self.drag = ("draw", p, None)
         self.target_changed.emit(self.selected)

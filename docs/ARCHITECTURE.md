@@ -64,7 +64,10 @@ the worker, never written to SQLite. Proxy error bodies are not persisted.
 
 ## Export
 
-One basic Anki note/card per question or logical IO box. IO fronts/backs are PNGs
+One basic Anki note/card per text question or logical IO box. IO notes show only
+the shared image context, never a generated question. New IO schemas omit the
+question field; legacy stored questions are preserved but ignored in review,
+search and export. IO fronts/backs are PNGs
 generated from normalized source coordinates. This works without an Anki add-on,
 including mobile clients. Stable GUIDs come from persisted card IDs. Manual edits
 update the same note on reimport; regeneration can create different note IDs,

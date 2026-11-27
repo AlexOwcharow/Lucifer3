@@ -1,8 +1,9 @@
+import io
 import json
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -19,12 +20,15 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSplitter,
+    QStyle,
+    QStyleOptionButton,
     QTabWidget,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
+from lucifer3.branding import app_icon
 from lucifer3.canvas import BoxCanvas
 from lucifer3.config import credentials, home
 from lucifer3.export import card_images, escaped, export_deck
@@ -35,7 +39,6 @@ STYLE = """
 QWidget {background:#171a24;color:#e8eaf3;font-family:-apple-system;font-size:13px;}
 QMainWindow {background:#171a24;}
 QLabel#brand {font-size:23px;font-weight:750;color:#ff7085;}
-QLabel#subtitle {color:#969db3;font-size:13px;}
 QLabel#status {color:#9ba6c3;padding:5px 8px;background:#1d2130;border-radius:6px;}
 QPushButton {background:#2a3043;border:1px solid #3b435b;border-radius:7px;padding:6px 10px;}
 QPushButton:hover {background:#373f57;}
@@ -71,8 +74,28 @@ QCheckBox {spacing:7px;padding:1px;}
 QCheckBox::indicator {width:24px;height:24px;}
 QCheckBox::indicator:unchecked {background:#202534;border:1px solid #8390ab;border-radius:4px;}
 QCheckBox::indicator:unchecked:hover {border:1px solid #ff7085;}
+QCheckBox::indicator:checked {image:none;background:#202534;border:1px solid #8390ab;border-radius:4px;}
 QToolTip {color:#fff;background:#30374b;border:1px solid #555;}
 """
+
+
+class CheckBox(QCheckBox):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self).adjusted(1, 1, -1, -1)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = "#ff7085" if self.underMouse() and self.isEnabled() else "#8390ab"
+        painter.setPen(QPen(QColor(color if self.isEnabled() else "#62697e"), 1))
+        painter.setBrush(QColor("#202534"))
+        painter.drawRoundedRect(rect, 4, 4)
+        if self.isChecked():
+            painter.setPen(QPen(QColor("#ff92a1" if self.isEnabled() else "#62697e"), 2.5,
+                                Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.drawLine(rect.left() + 5, rect.center().y(), rect.left() + 9, rect.bottom() - 6)
+            painter.drawLine(rect.left() + 9, rect.bottom() - 6, rect.right() - 4, rect.top() + 6)
 
 
 class ComboBox(QComboBox):
@@ -158,12 +181,17 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(12, 8, 12, 6)
         layout.setSpacing(6)
         header = QHBoxLayout()
-        brand = QLabel("LUCIFER 3")
+        brand = QLabel("LUCIFER")
         brand.setObjectName("brand")
         header.addWidget(brand)
-        subtitle = QLabel("Vorlesungen rein. Wissen bleibt.")
-        subtitle.setObjectName("subtitle")
-        header.addWidget(subtitle)
+        data = io.BytesIO()
+        app_icon().save(data, format="PNG")
+        pixmap = QPixmap()
+        pixmap.loadFromData(data.getvalue())
+        self.setWindowIcon(QIcon(pixmap))
+        self.brand_icon = QLabel()
+        self.brand_icon.setPixmap(pixmap.scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        header.addWidget(self.brand_icon)
         header.addStretch()
         header.addWidget(button("Einstellungen", self.settings))
         header.addWidget(button("Projektordner", self.open_folder))
@@ -213,7 +241,7 @@ class MainWindow(QMainWindow):
         self.slide_reason = QLabel()
         self.slide_reason.setWordWrap(True)
         col.addWidget(self.slide_reason)
-        self.skip_checkbox = QCheckBox("Diese Folie für Text UND Image Occlusion ausschließen  [⌘E]")
+        self.skip_checkbox = CheckBox("Diese Folie für Text UND Image Occlusion ausschließen  [⌘E]")
         self.skip_checkbox.toggled.connect(self.skip_changed)
         col.addWidget(self.skip_checkbox)
         self.slide_canvas = BoxCanvas()
@@ -259,7 +287,7 @@ class MainWindow(QMainWindow):
         mc = QVBoxLayout(middle)
         mc.setContentsMargins(4, 0, 4, 0)
         mc.setSpacing(4)
-        self.image_selected = QCheckBox("Für Image Occlusion verwenden  [Leertaste]")
+        self.image_selected = CheckBox("Für Image Occlusion verwenden  [Leertaste]")
         self.image_selected.toggled.connect(self.image_selection_changed)
         mc.addWidget(self.image_selected)
         controls = QHBoxLayout()
@@ -285,11 +313,13 @@ class MainWindow(QMainWindow):
         self.image_canvas.target_changed.connect(self.box_target_changed)
         mc.addWidget(self.image_canvas, 1)
         tools = QHBoxLayout()
-        self.add_box_button = button("+ Box zeichnen (⇧ziehen)", self.arm_draw)
+        self.add_box_button = button("+ Box (⇧ziehen)", self.arm_draw)
+        self.add_box_button.setToolTip("Neue Box zeichnen: Shift gedrückt halten und im Bild ziehen")
         tools.addWidget(self.add_box_button)
-        self.delete_box_button = button("Box entfernen", self.delete_box)
+        self.delete_box_button = button("Box entfernen  [⌫]", self.delete_box)
+        self.delete_box_button.setToolTip("Backspace: ausgewählte Box entfernen (mit Fokus auf dem Bild)")
         tools.addWidget(self.delete_box_button)
-        tools.addWidget(button("Einpassen", self.image_canvas.fit))
+        tools.addWidget(button("Reset Zoom", self.image_canvas.fit))
         self.regenerate_button = button("Boxen neu vorschlagen", self.regenerate_boxes)
         tools.addWidget(self.regenerate_button)
         mc.addLayout(tools)
@@ -310,11 +340,9 @@ class MainWindow(QMainWindow):
         self.image_context.textChanged.connect(self.context_changed)
         rc.addWidget(QLabel("Bildkontext"))
         rc.addWidget(self.image_context)
-        self.box_question = plain(120)
         self.box_answer = plain(120)
         self.box_evidence = plain(90)
-        for label, editor, field in [("Frage zur roten Box", self.box_question, "question"),
-                                     ("Antwort", self.box_answer, "answer"),
+        for label, editor, field in [("Antwort", self.box_answer, "answer"),
                                      ("Beleg im Bild", self.box_evidence, "evidence")]:
             rc.addWidget(QLabel(label))
             rc.addWidget(editor)
@@ -342,7 +370,14 @@ class MainWindow(QMainWindow):
         self.export_button = button("Anki exportieren (.apkg)", self.export_clicked, primary=True)
         toolbar.addWidget(self.export_button)
         layout.addLayout(toolbar)
+        self.card_search = QLineEdit()
+        self.card_search.setPlaceholderText("Karten durchsuchen: Frage, Antwort, Bildbeschreibung und Quellenbeleg …")
+        self.card_search.setClearButtonEnabled(True)
+        self.card_search.textChanged.connect(lambda _: self.refresh_cards())
+        layout.addWidget(self.card_search)
         split = splitter()
+        split.setHandleWidth(4)
+        split.setStyleSheet("QSplitter::handle {background:#333c52;border:0;border-radius:2px;} QSplitter::handle:hover {background:#59627a;}")
         self.cards_list = QListWidget()
         self.cards_list.currentRowChanged.connect(self.card_changed)
         split.addWidget(self.cards_list)
@@ -351,13 +386,13 @@ class MainWindow(QMainWindow):
         col.setContentsMargins(6, 0, 0, 0)
         col.setSpacing(4)
         flags = QHBoxLayout()
-        self.included = QCheckBox("Im Deck enthalten")
+        self.included = CheckBox("Im Deck enthalten")
         self.included.toggled.connect(lambda value: self.card_flag("included", value))
         flags.addWidget(self.included)
-        self.approved = QCheckBox("Geprüft & freigegeben  ⌘↵")
+        self.approved = CheckBox("Geprüft & freigegeben  ⌘↵")
         self.approved.toggled.connect(lambda value: self.card_flag("approved", value))
         flags.addWidget(self.approved)
-        self.show_answer = QCheckBox("Antwortvorschau")
+        self.show_answer = CheckBox("Antwortvorschau")
         self.show_answer.toggled.connect(self.preview_card)
         flags.addWidget(self.show_answer)
         col.addLayout(flags)
@@ -369,6 +404,7 @@ class MainWindow(QMainWindow):
         self.question_edit.textChanged.connect(lambda: self.card_text_changed("question", self.question_edit.toPlainText()))
         self.answer_edit.textChanged.connect(lambda: self.card_text_changed("answer", self.answer_edit.toPlainText()))
         self.review_split = splitter(Qt.Orientation.Vertical)
+        self.review_split.setHandleWidth(4)
         for label, editor in [("Frage · eigenständig, kein Cloze", self.question_edit),
                               ("Antwort · kompakt, nur PDF-Inhalt", self.answer_edit)]:
             panel = QWidget()
@@ -376,7 +412,10 @@ class MainWindow(QMainWindow):
             panel_layout = QVBoxLayout(panel)
             panel_layout.setContentsMargins(0, 0, 0, 0)
             panel_layout.setSpacing(2)
-            panel_layout.addWidget(QLabel(label))
+            heading = QLabel(label)
+            if editor is self.question_edit:
+                self.question_heading = heading
+            panel_layout.addWidget(heading)
             editor.setMinimumHeight(12)
             editor.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
             panel_layout.addWidget(editor, 1)
@@ -396,9 +435,12 @@ class MainWindow(QMainWindow):
         col.addWidget(self.evidence)
         buttons = QHBoxLayout()
         buttons.addWidget(button("Originalfolie ansehen", self.show_card_source))
+        self.show_image_button = button("Zum Occlusion-Bild", self.show_card_image)
+        buttons.addWidget(self.show_image_button)
         buttons.addWidget(button("← Vorherige Karte", lambda: self.navigate_card(-1)))
         buttons.addWidget(button("Nächste Karte →", lambda: self.navigate_card(1)))
-        self.regenerate_slide_button = button("Folie neu generieren", self.regenerate_slide)
+        self.regenerate_slide_button = button("Neu generieren", self.regenerate_slide)
+        self.regenerate_slide_button.setToolTip("Alle Karten der aktuellen Folie neu generieren")
         buttons.addWidget(self.regenerate_slide_button)
         col.addLayout(buttons)
         split.addWidget(right)
@@ -410,7 +452,7 @@ class MainWindow(QMainWindow):
         self.shortcuts = []
         for key, callback in [("Ctrl+O", self.import_pdf), ("Ctrl+Shift+A", self.use_all),
                               ("Ctrl+Return", self.approve_current), ("Ctrl+.", self.cancel_job),
-                              ("Ctrl+E", self.toggle_current_slide)]:
+                              ("Ctrl+E", self.toggle_current_slide), ("Ctrl+F", self.focus_card_search)]:
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.activated.connect(callback)
             self.shortcuts.append(shortcut)
@@ -482,6 +524,9 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(self.store.meta("tab", 0))
         self.image_filter.setCurrentIndex(self.store.meta("image_filter", 0))
         self.card_filter.setCurrentIndex(self.store.meta("card_filter", 0))
+        self.card_search.blockSignals(True)
+        self.card_search.clear()
+        self.card_search.blockSignals(False)
         self.review_split.setSizes(self.store.meta("review_sizes", [110, 140, 400]))
         self.loading = False
         self.refresh()
@@ -524,8 +569,19 @@ class MainWindow(QMainWindow):
     def generate_clicked(self):
         if not self.store or self.busy():
             return
-        selected = self.store.rows("SELECT id FROM images WHERE selected=1")
-        answer = QMessageBox.question(self, "Generation starten", f"{len(selected)} Bilder für Image Occlusion ausgewählt.\n"
+        slides = self.store.rows("SELECT state FROM slides WHERE skipped=0")
+        complete = sum(s["state"] == "complete" for s in slides)
+        remaining = sum(s["state"] in ("pending", "failed") for s in slides)
+        if not remaining:
+            QMessageBox.information(self, "Keine offenen Folien", f"{complete}/{len(slides)} eingeschlossene Folien sind fertig. Es gibt nichts zu generieren.")
+            return
+        resumed = bool(self.store.rows("SELECT id FROM runs WHERE kind='generate' LIMIT 1"))
+        action = "Generierung fortsetzen" if resumed or complete else "Generierung starten"
+        selected = self.store.rows("""SELECT i.id FROM images i JOIN slides s ON s.id=i.slide_id
+                                      WHERE i.selected=1 AND s.skipped=0 AND s.state IN ('pending','failed')""")
+        answer = QMessageBox.question(self, action, f"{action}: {remaining} von {len(slides)} eingeschlossenen Folien werden jetzt generiert.\n"
+                                      f"Bereits fertig: {complete} · Noch offen: {remaining}.\n"
+                                      f"{len(selected)} Bilder dieser offenen Folien für Image Occlusion ausgewählt.\n"
                                       "Auswahl und Gruppierung sind fertig? Bis zu fünf Folien werden parallel an den gewählten Modellanbieter gesendet.\n"
                                       "Es entstehen API-Kosten. Fertige Folien werden nicht erneut generiert.")
         if answer == QMessageBox.StandardButton.Yes:
@@ -613,6 +669,12 @@ class MainWindow(QMainWindow):
         filt = self.card_filter.currentIndex()
         self.card_data = [c for c in self.card_data if (filt != 1 or not c["approved"])
                           and (filt != 2 or c["kind"] == "occlusion") and (filt != 3 or c["kind"] == "text")]
+        terms = self.card_search.text().casefold().split()
+        self.card_data = [c for c in self.card_data if all(
+            term in "\n".join(str(c.get(field) or "") for field in
+                              ("answer", "context", "evidence", "slide_id") +
+                              (("question",) if c["kind"] != "occlusion" else ())).casefold()
+            for term in terms)]
         self.cards_list.clear()
         for card in self.card_data:
             self.cards_list.addItem(self.card_label(card))
@@ -624,7 +686,8 @@ class MainWindow(QMainWindow):
         marker = "✓" if card["approved"] else "○"
         if not card["included"] or card["skipped"]:
             marker = "–"
-        return f"{marker} Seite {card['slide_id']} · {'Bild' if card['kind']=='occlusion' else 'Text'}\n{card['question'][:105]}"
+        description = (card["context"] or "Image Occlusion") if card["kind"] == "occlusion" else card["question"]
+        return f"{marker} Seite {card['slide_id']} · {'Bild' if card['kind']=='occlusion' else 'Text'}\n{description[:105]}"
 
     def update_enabled(self):
         exists, busy = self.store is not None, self.busy()
@@ -632,7 +695,7 @@ class MainWindow(QMainWindow):
             widget.setEnabled(not busy)
         for widget in (self.generate_button, self.use_all_button,
                        self.image_selected, self.grouping, self.reveal, self.instruction,
-                       self.regenerate_button, self.image_context, self.box_question, self.box_answer,
+                       self.regenerate_button, self.image_context, self.box_answer,
                        self.box_evidence, self.add_box_button, self.delete_box_button,
                        self.question_edit, self.answer_edit, self.included, self.approved,
                        self.export_button, self.regenerate_slide_button):
@@ -653,6 +716,11 @@ class MainWindow(QMainWindow):
     def review_sizes_changed(self, *_):
         if self.store and not self.loading:
             self.store.set_meta("review_sizes", self.review_split.sizes())
+
+    def focus_card_search(self):
+        if self.tabs.currentIndex() == 2:
+            self.card_search.setFocus()
+            self.card_search.selectAll()
 
     def toggle_current_slide(self):
         if self.tabs.currentIndex() == 1 and self.skip_checkbox.isEnabled():
@@ -794,7 +862,7 @@ class MainWindow(QMainWindow):
         self.loading = True
         self.box_combo.setCurrentIndex(index)
         box = self.image_canvas.boxes[index] if 0 <= index < len(self.image_canvas.boxes) else {}
-        for field, editor in (("question", self.box_question), ("answer", self.box_answer), ("evidence", self.box_evidence)):
+        for field, editor in (("answer", self.box_answer), ("evidence", self.box_evidence)):
             editor.setPlainText(box.get(field, ""))
             editor.setEnabled(bool(box) and not self.busy())
         self.loading = False
@@ -827,7 +895,12 @@ class MainWindow(QMainWindow):
         self.current_card = self.card_data[index] if 0 <= index < len(self.card_data) else None
         card = self.current_card
         self.loading = True
-        self.question_edit.setPlainText(card["question"] if card else "")
+        occlusion = bool(card and card["kind"] == "occlusion")
+        self.question_heading.setText("Bildbeschreibung · bearbeiten im Occlusion-Menü" if occlusion else "Frage · eigenständig, kein Cloze")
+        self.question_edit.setReadOnly(occlusion)
+        self.question_edit.setPlainText((card["context"] if occlusion else card["question"]) if card else "")
+        self.show_image_button.setVisible(occlusion)
+        self.show_image_button.setEnabled(bool(occlusion and not card["skipped"]))
         self.answer_edit.setPlainText(card["answer"] if card else "")
         self.included.setChecked(bool(card and card["included"]))
         self.approved.setChecked(bool(card and card["approved"]))
@@ -843,6 +916,8 @@ class MainWindow(QMainWindow):
 
     def card_text_changed(self, field, text):
         if self.loading or self.busy() or not self.current_card:
+            return
+        if field == "question" and self.current_card["kind"] == "occlusion":
             return
         self.guarded(lambda: self.store.edit_card(self.current_card["id"], **{field: text}))
         self.current_card[field] = text
@@ -861,10 +936,22 @@ class MainWindow(QMainWindow):
             return
         self.current_card[field] = int(value)
         self.cards_list.currentItem().setText(self.card_label(self.current_card))
+        if field == "approved" and value:
+            row = self.cards_list.currentRow()
+            if self.card_filter.currentIndex() == 1:
+                self.refresh_cards()
+                self.cards_list.setCurrentRow(min(row, self.cards_list.count() - 1))
+            elif row + 1 < self.cards_list.count():
+                self.cards_list.setCurrentRow(row + 1)
 
     def approve_current(self):
         if self.tabs.currentIndex() == 2 and self.approved.isEnabled() and self.current_card:
-            self.approved.toggle()
+            if self.approved.isChecked():
+                row = self.cards_list.currentRow()
+                if row + 1 < self.cards_list.count():
+                    self.cards_list.setCurrentRow(row + 1)
+            else:
+                self.approved.setChecked(True)
 
     def navigate_card(self, delta):
         count = self.cards_list.count()
@@ -874,7 +961,8 @@ class MainWindow(QMainWindow):
     def preview_card(self, *_):
         card = self.current_card
         if not card:
-            self.preview.setHtml("<p>Nach der Generation erscheinen hier deine Karten.</p>")
+            self.preview.setHtml("<p>Keine Karten für diese Suche oder diesen Filter.</p>" if self.card_search.text() or self.card_filter.currentIndex()
+                                 else "<p>Nach der Generation erscheinen hier deine Karten.</p>")
             return
         try:
             front, back = card_images(self.store, card)
@@ -883,9 +971,7 @@ class MainWindow(QMainWindow):
             return
         answer = self.show_answer.isChecked()
         image = back if answer else front
-        question = card["question"]
-        if card["kind"] == "occlusion" and card["context"]:
-            question = card["context"] + "\n" + question
+        question = card["context"] if card["kind"] == "occlusion" else card["question"]
         content = f'<div style="font-size:19px;color:#e8eaf3"><b>{escaped(question)}</b>'
         if image:
             from PIL import Image
@@ -901,6 +987,22 @@ class MainWindow(QMainWindow):
             sid = self.current_card["slide_id"]
             self.tabs.setCurrentIndex(1)
             self.slides_list.setCurrentRow(next(i for i, s in enumerate(self.slide_data) if s["id"] == sid))
+
+    def show_card_image(self):
+        if not self.current_card or self.current_card["kind"] != "occlusion":
+            return
+        image_id, target = self.current_card["image_id"], self.current_card["target"]
+        self.image_filter.setCurrentIndex(0)
+        self.refresh_images()
+        row = next((i for i, image in enumerate(self.image_data) if image["id"] == image_id), None)
+        if row is None:
+            QMessageBox.information(self, "Bild nicht verfügbar", "Das Bild gehört zu einer ausgeschlossenen Folie.")
+            return
+        self.tabs.setCurrentIndex(0)
+        self.images_list.setCurrentRow(row)
+        self.image_canvas.selected = target if target is not None and 0 <= target < len(self.image_canvas.boxes) else -1
+        self.box_target_changed(self.image_canvas.selected)
+        self.image_canvas.viewport().update()
 
     def regenerate_slide(self):
         if not self.current_card or self.busy():

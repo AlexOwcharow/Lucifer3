@@ -5,11 +5,19 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QMessageBox
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QLabel,
+    QMessageBox,
+    QStyle,
+    QStyleOptionButton,
+)
 
 from lucifer3.generation import insert_card
 from lucifer3.storage import Store
-from lucifer3.ui import MainWindow
+from lucifer3.ui import CheckBox, MainWindow
 from tests.conftest import add_slide, box
 
 
@@ -157,4 +165,136 @@ def test_settings_popup_options_are_not_clipped(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(QDialog, "exec", inspect)
     window.settings()
     assert checked
+    window.close()
+
+
+def review_window(tmp_path):
+    store = Store(tmp_path / "projects/review")
+    add_slide(store, 2)
+    store.update_image("p2-slide", selected=1, boxes=[box(), {**box("Axon"), "x": 0.6}], context="Anatomie eines Neurons")
+    insert_card(store, box(), 2, "occlusion", "p2-slide", 0)
+    insert_card(store, box("Axon"), 2, "occlusion", "p2-slide", 1)
+    insert_card(store, {"question": "Wie arbeitet eine Synapse?", "answer": "Chemische Signalübertragung", "evidence": "Transmitterausschüttung"}, 2, "text")
+    store.db.execute("UPDATE slides SET state='complete'")
+    store.close()
+    window = MainWindow(tmp_path)
+    window.tabs.setCurrentIndex(2)
+    return window
+
+
+def test_review_full_text_search_combines_filters_and_clears(qapp, tmp_path):
+    window = review_window(tmp_path)
+    for text, count in [("SYNAPSE", 1), ("chemische signalübertragung", 1), ("Transmitterausschüttung", 1),
+                        ("Anatomie Neurons", 2), ("Axon", 1), ("nicht vorhanden", 0), ("", 3)]:
+        window.card_search.setText(text)
+        assert window.cards_list.count() == count
+    window.card_filter.setCurrentIndex(3)
+    window.card_search.setText("Neuron")
+    assert window.cards_list.count() == 0
+    window.card_search.clear()
+    assert window.cards_list.count() == 1
+    assert not window.show_image_button.isVisibleTo(window.tabs.widget(2))
+    window.close()
+
+
+def test_review_approval_advances_and_unapproved_filter_removes(qapp, tmp_path):
+    window = review_window(tmp_path)
+    window.cards_list.setCurrentRow(0)
+    first = window.current_card["id"]
+    window.approved.setChecked(True)
+    assert window.store.rows("SELECT approved FROM cards WHERE id=?", (first,))[0]["approved"]
+    assert window.cards_list.currentRow() == 1
+    window.card_filter.setCurrentIndex(1)
+    window.cards_list.setCurrentRow(0)
+    window.approve_current()
+    assert window.cards_list.count() == 1
+    assert not window.current_card["approved"]
+    window.approve_current()
+    assert not window.card_data and window.current_card is None
+    window.close()
+
+
+def test_occlusion_review_has_description_and_navigates_to_exact_image_box(qapp, tmp_path):
+    window = review_window(tmp_path)
+    window.card_filter.setCurrentIndex(2)
+    row = next(i for i, c in enumerate(window.card_data) if c["target"] == 1)
+    window.cards_list.setCurrentRow(row)
+    # Legacy question remains in storage but is never shown or exported.
+    window.store.db.execute("UPDATE cards SET question='Legacy Zusatzfrage?' WHERE kind='occlusion'")
+    window.refresh_cards()
+    assert window.question_edit.toPlainText() == "Anatomie eines Neurons"
+    assert window.question_edit.isReadOnly()
+    assert "Legacy" not in window.preview.toPlainText()
+    assert "Legacy" not in window.cards_list.currentItem().text()
+    window.image_filter.setCurrentIndex(3)  # Hides the whole-slide target.
+    window.show_card_image()
+    assert window.tabs.currentIndex() == 0
+    assert window.image_filter.currentIndex() == 0
+    assert window.current_image["id"] == "p2-slide"
+    assert window.image_canvas.selected == window.box_combo.currentIndex() == 1
+    assert window.store.meta("selected_box") == {"image": "p2-slide", "index": 1}
+    window.card_search.setText("Legacy")
+    assert window.cards_list.count() == 0
+    window.card_search.clear()
+    window.current_card["target"] = 99  # A retained stale card can reference a deleted box.
+    window.show_card_image()
+    assert window.image_canvas.selected == -1
+    window.delete_box()
+    assert len(window.image_canvas.boxes) == 2
+    window.close()
+
+
+def test_generation_confirmation_reports_start_resume_and_remaining(qapp, tmp_path, monkeypatch):
+    store = Store(tmp_path / "projects/generation")
+    for sid in range(1, 5):
+        add_slide(store, sid)
+    store.close()
+    window = MainWindow(tmp_path)
+    messages, starts, info = [], [], []
+    monkeypatch.setattr(QMessageBox, "question", lambda parent, title, text: messages.append((title, text)) or QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "information", lambda parent, title, text: info.append(text))
+    monkeypatch.setattr(window, "start_job", lambda kind: starts.append(kind))
+    window.generate_clicked()
+    assert messages[-1][0] == "Generierung starten"
+    assert "3 von 3" in messages[-1][1]
+    window.store.db.execute("UPDATE slides SET state='complete' WHERE id=2")
+    window.store.db.execute("UPDATE slides SET state='failed' WHERE id=3")
+    window.generate_clicked()
+    assert messages[-1][0] == "Generierung fortsetzen"
+    assert "2 von 3" in messages[-1][1] and "Bereits fertig: 1" in messages[-1][1]
+    window.store.db.execute("UPDATE slides SET state='pending' WHERE id=2")
+    rid = window.store.start_run("generate")
+    window.store.stop_run(rid)
+    window.generate_clicked()
+    assert messages[-1][0] == "Generierung fortsetzen"
+    window.store.db.execute("UPDATE slides SET state='complete'")
+    window.generate_clicked()
+    assert len(starts) == 3 and "nichts zu generieren" in info[-1]
+    window.close()
+
+
+def test_header_checkbox_geometry_and_review_handles(qapp, tmp_path):
+    window = MainWindow(tmp_path)
+    labels = [label.text() for label in window.findChildren(QLabel)]
+    assert "Vorlesungen rein. Wissen bleibt." not in labels
+    assert "LUCIFER" in labels and "LUCIFER 3" not in labels
+    assert not window.brand_icon.pixmap().isNull()
+    assert "⌫" in window.delete_box_button.text()
+    assert window.review_split.handleWidth() == 4
+    checkbox = CheckBox("Test")
+    checkbox.setStyleSheet(window.styleSheet())
+    checkbox.resize(150, 40)
+    checkbox.show()
+    qapp.processEvents()
+    rects, images = [], []
+    for checked in (False, True):
+        checkbox.setChecked(checked)
+        option = QStyleOptionButton()
+        checkbox.initStyleOption(option)
+        rect = checkbox.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, checkbox)
+        rects.append(rect)
+        images.append(checkbox.grab().toImage().copy(rect))
+    assert rects[0] == rects[1] and rects[0].width() >= 24
+    assert images[0] != images[1]
+    checkbox.close()
     window.close()

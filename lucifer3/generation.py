@@ -48,13 +48,13 @@ async def regenerate_image_boxes(store: Store, run_id, provider, image_id):
 
 
 def insert_card(store, card, slide_id, kind, image_id=None, target=None, image_side="back"):
-    validate_card(card)
+    validate_card(card, require_question=kind != "occlusion")
     cid = (identity(store, kind, image_id, target) if kind == "occlusion"
            else identity(store, kind, card["question"], card["answer"]))
     store.db.execute("""INSERT OR IGNORE INTO cards
                         (id,slide_id,kind,question,answer,evidence,image_id,target,image_side)
                         VALUES (?,?,?,?,?,?,?,?,?)""",
-                     (cid, slide_id, kind, card["question"].strip(), card["answer"].strip(),
+                     (cid, slide_id, kind, "" if kind == "occlusion" else card["question"].strip(), card["answer"].strip(),
                       card["evidence"].strip(), image_id, target, image_side))
 
 

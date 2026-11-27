@@ -113,3 +113,17 @@ def test_text_with_picture_embeds_only_on_selected_side(store, tmp_path):
     fields = notes[0][1].split("\x1f")
     assert count == 1 and len(media) == 1
     assert fields[2] == "" and '<img src="' in fields[3]
+
+
+def test_occlusion_export_uses_only_description_even_for_legacy_cards(store, tmp_path):
+    ready_cards(store)
+    store.db.execute("UPDATE cards SET question='Legacy Zusatzfrage?' WHERE kind='occlusion'")
+    for card in store.cards():
+        store.edit_card(card["id"], approved=1)
+    dest = tmp_path / "description.apkg"
+    export_deck(store, dest)
+    notes, _, _, _ = read_package(dest, tmp_path)
+    occlusion = [fields.split("\x1f") for _, fields in notes if "Dendrit" in fields or "Axon" in fields]
+    assert len(occlusion) == 2
+    assert all(fields[0] == "Neuron" for fields in occlusion)
+    assert all("Legacy" not in fields for _, fields in notes)

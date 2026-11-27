@@ -1,5 +1,21 @@
 # Verification
 
+## 3.0.2
+
+- `python -m pytest -q`: **65 passed**; `ruff check .` and `git diff --check`: passed.
+- Added regression coverage for full-text search/filter combinations, approval
+  advancement including an empty unapproved list, exact image/box navigation
+  through conflicting image filters, generation start/resume/count confirmations,
+  matched checkbox indicator geometry, icon header, narrower dividers and legacy
+  occlusion questions omitted from review and the exported Anki note fields.
+- Production mocked-SAP worker now exercises the question-free occlusion schema;
+  generation, approval, cancellation, box-only replacement and export remain covered.
+- Synthetic UI screenshots reviewed at 1380×900 and 1050×700; checked/unchecked
+  appearance and compact review navigation verified. No real lecture data used.
+- Native startup, frozen startup/PDF-worker checks, ad-hoc signature verification
+  and DMG checksum verification passed. Stale targets from deleted boxes navigate
+  safely without selecting an out-of-range box.
+
 ## 3.0.1
 
 - `python -m pytest -q`: **59 passed**.
