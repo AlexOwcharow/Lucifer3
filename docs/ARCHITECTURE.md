@@ -18,10 +18,14 @@ No imports from the prior applications. UI reads snapshots from SQLite every
   cannot transition back. One active operation per project.
 - Slide: `pending → running → complete | failed`. Cancellation/recovery resets
   only `running → pending`; completed checkpoints survive. Input changes mark
-  the slide pending and unapprove its old snapshot.
+  the slide pending and unapprove its old snapshot; unchanged edits do not.
+  Users can manually set `complete` to accept existing results without generation,
+  or `pending` to queue regeneration. Completion is independent of card approval.
 - Page 1 starts excluded; every page's exclusion is editable by the user.
+  Exclusion does not invalidate generation results or card approvals.
 - Card: unapproved draft → approved after review. Question/answer edits clear
   approval without changing its ID. Inclusion is independent of approval.
+  Excluded cards/slides count as handled in review, not as falsely approved.
 
 ## Transaction boundary
 
@@ -48,6 +52,12 @@ Failure/cancellation preserves the complete previous image snapshot.
 
 Schema v2 upgrades v1 projects atomically, retains exclusions/media/cards and reveal
 choices, switches saved tab indices, and defaults new images to hide-all/reveal-one.
+An additive `card_image_snapshots` table captures image settings when cards are
+generated. Manual edits update snapshots where targets still exist; clearing boxes
+or removing targets retains their previous renderable settings. Worker box checkpoints
+do not change old cards' snapshots before card replacement commits. Card replacement
+deletes snapshots via foreign-key cascade. Legacy cards acquire snapshots on image
+edits; already missing legacy boxes cannot be recovered.
 
 ## Provider boundary
 
@@ -73,7 +83,11 @@ including mobile clients. Stable GUIDs come from persisted card IDs. Manual edit
 update the same note on reimport; regeneration can create different note IDs,
 and Anki import does not delete removed old notes automatically.
 
-The exporter rejects active jobs, stale included drafts and unapproved included
-cards. It packages into a unique temporary file and replaces the destination only
-after success. A partial project's completed cards may be exported after an
-explicit UI warning, provided no included stale cards remain.
+The exporter captures saved cards/image settings in one SELECT, including during
+active jobs. All included cards from non-excluded slides are exported regardless
+of slide state or review approval. Empty decks and invalid content/media still fail.
+The UI confirms the count of included unapproved cards before export, defaulting to
+cancel; users can explicitly proceed without approving them. Excluded cards/slides
+are not counted. There is no blocking completion check.
+It packages into a unique temporary file and replaces the destination only after
+success. Export does not change generation or review state.

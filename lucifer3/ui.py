@@ -244,6 +244,10 @@ class MainWindow(QMainWindow):
         self.skip_checkbox = CheckBox("Diese Folie für Text UND Image Occlusion ausschließen  [⌘E]")
         self.skip_checkbox.toggled.connect(self.skip_changed)
         col.addWidget(self.skip_checkbox)
+        self.slide_complete = CheckBox("Folie fertig · vorhandene Karten behalten (ohne Neugeneration)")
+        self.slide_complete.setToolTip("Aktivieren: beim Fortsetzen überspringen. Deaktivieren: für die nächste Generation vormerken.")
+        self.slide_complete.toggled.connect(self.slide_complete_changed)
+        col.addWidget(self.slide_complete)
         self.slide_canvas = BoxCanvas()
         col.addWidget(self.slide_canvas, 1)
         self.source_text = plain(150)
@@ -364,7 +368,7 @@ class MainWindow(QMainWindow):
         toolbar = QHBoxLayout()
         toolbar.addWidget(QLabel("3  ·  Jede Karte mit der Quelle prüfen, bearbeiten und freigeben"), 1)
         self.card_filter = ComboBox()
-        self.card_filter.addItems(["Alle Karten", "Noch nicht freigegeben", "Image Occlusion", "Textkarten"])
+        self.card_filter.addItems(["Alle Karten", "Noch zu prüfen", "Image Occlusion", "Textkarten"])
         self.card_filter.currentIndexChanged.connect(self.card_filter_changed)
         toolbar.addWidget(self.card_filter)
         self.export_button = button("Anki exportieren (.apkg)", self.export_clicked, primary=True)
@@ -632,12 +636,17 @@ class MainWindow(QMainWindow):
         self.refresh_images()
         self.refresh_cards()
         self.update_enabled()
+        self.update_status()
+
+    def update_status(self):
         completed = sum(s["state"] == "complete" and not s["skipped"] for s in self.slide_data)
         relevant = sum(not s["skipped"] for s in self.slide_data)
         all_cards = self.store.cards()
         approved = sum(c["approved"] and c["included"] and not c["skipped"] for c in all_cards)
+        excluded = sum(not c["included"] or c["skipped"] for c in all_cards)
         self.status.setText(f"Gespeichert ✓ · {completed}/{relevant} Folien fertig · {len(all_cards)} Karten · "
-                            f"{approved} freigegeben" + (" · Operation läuft …" if self.busy() else ""))
+                            f"{approved} freigegeben · {excluded} erledigt (ausgeschlossen)"
+                            + (" · Operation läuft …" if self.busy() else ""))
 
     def refresh_images(self):
         if not self.store:
@@ -665,9 +674,19 @@ class MainWindow(QMainWindow):
             return
         previous = self.current_card["id"] if self.current_card else self.store.meta("selected_card")
         self.loading = True
+        self.slide_data = self.store.rows("SELECT * FROM slides ORDER BY id")
+        for index, slide in enumerate(self.slide_data):
+            item = self.slides_list.item(index)
+            if item:
+                state = "ausgeschlossen" if slide["skipped"] else {"pending": "offen", "running": "läuft",
+                        "complete": "fertig", "failed": "Fehler"}.get(slide["state"], slide["state"])
+                item.setText(f"Seite {slide['id']} · {state}")
+        index = self.slides_list.currentRow()
+        if 0 <= index < len(self.slide_data):
+            self.slide_complete.setChecked(self.slide_data[index]["state"] == "complete")
         self.card_data = self.store.cards()
         filt = self.card_filter.currentIndex()
-        self.card_data = [c for c in self.card_data if (filt != 1 or not c["approved"])
+        self.card_data = [c for c in self.card_data if (filt != 1 or (not c["approved"] and c["included"] and not c["skipped"]))
                           and (filt != 2 or c["kind"] == "occlusion") and (filt != 3 or c["kind"] == "text")]
         terms = self.card_search.text().casefold().split()
         self.card_data = [c for c in self.card_data if all(
@@ -681,13 +700,15 @@ class MainWindow(QMainWindow):
         self.cards_list.setCurrentRow(next((i for i, c in enumerate(self.card_data) if c["id"] == previous), 0))
         self.loading = False
         self.card_changed(self.cards_list.currentRow())
+        self.update_status()
 
     def card_label(self, card):
         marker = "✓" if card["approved"] else "○"
+        state = "freigegeben" if card["approved"] else "noch zu prüfen"
         if not card["included"] or card["skipped"]:
-            marker = "–"
+            marker, state = "✓", "erledigt · ausgeschlossen"
         description = (card["context"] or "Image Occlusion") if card["kind"] == "occlusion" else card["question"]
-        return f"{marker} Seite {card['slide_id']} · {'Bild' if card['kind']=='occlusion' else 'Text'}\n{description[:105]}"
+        return f"{marker} Seite {card['slide_id']} · {'Bild' if card['kind']=='occlusion' else 'Text'} · {state}\n{description[:105]}"
 
     def update_enabled(self):
         exists, busy = self.store is not None, self.busy()
@@ -698,16 +719,18 @@ class MainWindow(QMainWindow):
                        self.regenerate_button, self.image_context, self.box_answer,
                        self.box_evidence, self.add_box_button, self.delete_box_button,
                        self.question_edit, self.answer_edit, self.included, self.approved,
-                       self.export_button, self.regenerate_slide_button):
+                       self.regenerate_slide_button):
             widget.setEnabled(exists and not busy)
+        self.export_button.setEnabled(exists)
         self.image_canvas.editable = exists and not busy
         self.cancel_button.setEnabled(busy)
         self.resume_import_button.setVisible(exists and not self.store.meta("import_complete", False))
         self.resume_import_button.setEnabled(exists and not busy)
         self.skip_checkbox.setEnabled(exists and not busy and bool(self.slide_data)
                                       and self.slides_list.currentRow() >= 0)
+        self.slide_complete.setEnabled(self.skip_checkbox.isEnabled())
         self.approved.setEnabled(exists and not busy and self.current_card is not None
-                                 and self.current_card["slide_state"] == "complete" and not self.current_card["skipped"])
+                                 and bool(self.current_card["included"]) and not self.current_card["skipped"])
 
     def tab_changed(self, index):
         if self.store and not self.loading:
@@ -733,6 +756,7 @@ class MainWindow(QMainWindow):
         self.store.set_meta("selected_slide", slide["id"])
         self.loading = True
         self.skip_checkbox.setChecked(bool(slide["skipped"]))
+        self.slide_complete.setChecked(slide["state"] == "complete")
         self.source_text.setPlainText(slide["text"])
         self.slide_reason.setText(slide["error"] or slide["reason"] or "Fachinhalt · zur Generation vorgesehen")
         self.slide_canvas.load(self.store.root / slide["render"])
@@ -745,6 +769,14 @@ class MainWindow(QMainWindow):
         index = self.slides_list.currentRow()
         if 0 <= index < len(self.slide_data):
             self.guarded(lambda: self.store.skip_slide(self.slide_data[index]["id"], value))
+            self.refresh()
+
+    def slide_complete_changed(self, value):
+        if self.loading or self.busy() or not self.store:
+            return
+        index = self.slides_list.currentRow()
+        if 0 <= index < len(self.slide_data):
+            self.guarded(lambda: self.store.set_slide_complete(self.slide_data[index]["id"], value))
             self.refresh()
 
     def image_filter_changed(self, index):
@@ -904,8 +936,11 @@ class MainWindow(QMainWindow):
         self.answer_edit.setPlainText(card["answer"] if card else "")
         self.included.setChecked(bool(card and card["included"]))
         self.approved.setChecked(bool(card and card["approved"]))
+        self.approved.setText("Erledigt · ausgeschlossen" if card and (not card["included"] or card["skipped"])
+                              else "Geprüft & freigegeben  ⌘↵")
         self.evidence.setText(f"Quelle: Seite {card['slide_id']} · {card['evidence']}" if card else "")
-        self.card_status.setText("Veralteter Entwurf: Folie erneut generieren, bevor diese Karte exportiert werden kann."
+        self.card_status.setText("Folie offen/geändert · vorhandene Karten bleiben prüf- und exportierbar.\n"
+                                 "Unter Folien als fertig markieren, um sie ohne Neugeneration zu behalten."
                                  if card and card["slide_state"] != "complete" else "")
         self.card_status.setVisible(bool(self.card_status.text()))
         self.loading = False
@@ -927,6 +962,7 @@ class MainWindow(QMainWindow):
         self.loading = False
         self.cards_list.currentItem().setText(self.card_label(self.current_card))
         self.preview_card()
+        self.update_status()
 
     def card_flag(self, field, value):
         if self.loading or self.busy() or not self.current_card:
@@ -936,6 +972,13 @@ class MainWindow(QMainWindow):
             return
         self.current_card[field] = int(value)
         self.cards_list.currentItem().setText(self.card_label(self.current_card))
+        self.update_status()
+        if field == "included":
+            row = self.cards_list.currentRow()
+            self.refresh_cards()
+            if self.card_filter.currentIndex() == 1:
+                self.cards_list.setCurrentRow(min(row, self.cards_list.count() - 1))
+            return
         if field == "approved" and value:
             row = self.cards_list.currentRow()
             if self.card_filter.currentIndex() == 1:
@@ -1015,11 +1058,17 @@ class MainWindow(QMainWindow):
             self.start_job("generate", [sid])
 
     def export_clicked(self):
-        if not self.store or self.busy():
+        if not self.store:
             return
-        pending = self.store.rows("SELECT id FROM slides WHERE skipped=0 AND state!='complete'")
-        if pending and QMessageBox.question(self, "Unvollständiges Projekt", f"{len(pending)} Folien sind noch nicht fertig.\n"
-                                            "Nur bereits fertige, freigegebene Karten exportieren?") != QMessageBox.StandardButton.Yes:
+        cards = [c for c in self.store.cards() if c["included"] and not c["skipped"]]
+        unreviewed = sum(not c["approved"] for c in cards)
+        if unreviewed and QMessageBox.question(
+                self, "Ungeprüfte Karten exportieren?",
+                f"{unreviewed} von {len(cards)} eingeschlossenen Karten sind noch nicht geprüft/freigegeben.\n"
+                f"Trotzdem alle {len(cards)} Karten exportieren?\n"
+                "Ausgeschlossene Karten und Folien werden nicht exportiert.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         filename, _ = QFileDialog.getSaveFileName(self, "Anki-Deck speichern", self.store.meta("name") + ".apkg", "Anki-Deck (*.apkg)")
         if filename:

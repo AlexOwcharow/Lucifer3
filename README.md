@@ -67,16 +67,36 @@ Credentials never go into the project database, cards, deck or release.
    only this selected picture's boxes and image cards, preserving text cards and
    their approvals. Duplication is possible; explicitly regenerate the slide if
    you want updated text exclusions. Failure/cancellation keeps the old boxes.
-   Other selection/manual box/mode changes still require slide regeneration.
+    Other selection/manual box/mode changes mark the slide open for optional regeneration.
+    Existing cards remain exportable; saved image settings are retained if their boxes are cleared.
 6. **Kartenprüfung.** Preview the front/back, inspect source evidence and original
    slide, edit, exclude unwanted cards, and individually approve the rest.
-   Approval moves to the next card; the unapproved filter removes approved cards.
+    Approval moves to the next card; **Noch zu prüfen** hides approved and excluded cards.
+    Excluded cards are labelled **erledigt · ausgeschlossen**, without falsely recording approval.
    Search all card text (case-insensitive; all entered words must match), combined
    with the type/review filter. **Zum Occlusion-Bild** opens the exact image and box,
    clearing image filters as needed. Edit the shared image description there.
    Drag the horizontal dividers to resize question, answer and preview; sizes persist.
-7. **Anki exportieren.** Export approved included cards to `.apkg`, then import via
-   Anki's File → Import. No image-occlusion add-on is needed. Media is bundled.
+7. **Anki exportieren.** Export all currently saved, included cards to `.apkg` at any
+    time, including during generation and before approval. Excluded cards/slides are
+    omitted. If included cards are still unapproved, a confirmation shows their count;
+    choose Yes to export anyway or No to return to review.
+    Then import via Anki's File → Import. No image-occlusion add-on is needed.
+    Media is bundled. Empty decks or invalid card content/missing media still report errors.
+
+### Slide completion versus card review
+
+- **Folie fertig** means generation succeeded, or you explicitly accepted the existing
+  results. It does not mean every card has been reviewed. Resume skips finished slides.
+- Image selection/grouping/instruction/box/context/reveal changes mark the slide
+  **offen** and clear card approvals. Re-applying unchanged settings does not.
+  Failed generation shows **Fehler**; stopping/recovering running slides makes them **offen**.
+- In **Folien**, uncheck **Folie fertig** to queue it for the next generation; check it
+  again to keep existing cards without any API call or regeneration. Checking it does
+  not automatically approve cards. Excluding/re-including a slide preserves completion
+  and approvals.
+- Question/answer edits clear only that card's approval, not slide completion.
+  Cards can be approved even while their slide is open. Neither flag blocks export.
 
 **Occlusion reveal:** “Ein Ziel verdecken” hides the tested box; other labels stay
 visible. “Alle verdecken, eines zeigen” (default for new images) hides all boxes; the tested one is red,
@@ -107,8 +127,8 @@ Single-key commands do not intercept typing inside text fields.
 Each acknowledged content edit, selection, mode and navigation choice commits
 directly to the project SQLite database (`WAL`, `synchronous=FULL`). Images are
 written atomically before referencing them. Each slide's new cards replace its old
-snapshot in one fenced transaction. Failed regeneration keeps old drafts, but
-they cannot be approved/exported while stale. Cancelling invalidates the worker's
+snapshot in one fenced transaction. Failed regeneration keeps old drafts, which
+remain reviewable and exportable. Cancelling invalidates the worker's
 write permission **before** terminating all generation calls in its process.
 Closing the app cancels work. Crash recovery retains committed results and makes
 unfinished work resumable; nothing restarts automatically. API work already
@@ -131,7 +151,8 @@ One application instance owns a workspace at a time.
   within a project. Semantic paraphrases across slides are **not** automatically
   proven equivalent.
 - AI truthfulness, relevance, exclusion compliance and box coordinates cannot be
-  guaranteed by a prompt. Human approval and source review are mandatory.
+   guaranteed by a prompt. Human approval and source review are strongly recommended;
+   export does not enforce approval.
 - Textless/scanned PDFs are visually read during card generation; inspect sources manually.
 - Extracted images can miss labels drawn as vector/text layers; choose the
   whole-slide alternative when necessary. That excludes all same-slide text.

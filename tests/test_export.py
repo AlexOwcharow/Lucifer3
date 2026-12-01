@@ -6,7 +6,8 @@ import pytest
 from PIL import Image
 
 from lucifer3.export import export_deck, occluded
-from lucifer3.generation import insert_card
+from lucifer3.generation import insert_card, save_boxes
+from lucifer3.storage import Store
 from tests.conftest import add_slide, box
 
 
@@ -36,13 +37,9 @@ def read_package(path, tmp_path):
     return notes, cards, media, models
 
 
-def test_export_requires_review_produces_basic_notes_and_stable_guids(store, tmp_path):
+def test_export_without_review_produces_basic_notes_and_stable_guids(store, tmp_path):
     ready_cards(store)
     dest = tmp_path / "lecture.apkg"
-    with pytest.raises(ValueError, match="freigeben"):
-        export_deck(store, dest)
-    for card in store.cards():
-        store.edit_card(card["id"], approved=1)
     assert export_deck(store, dest) == 3
     notes, count, media, models = read_package(dest, tmp_path)
     assert count == 3 and len(media) == 4
@@ -58,13 +55,59 @@ def test_export_requires_review_produces_basic_notes_and_stable_guids(store, tmp
     assert not list(tmp_path.glob("*.tmp"))
 
 
-def test_stale_snapshot_not_exportable_after_image_edits(store, tmp_path):
+def test_pending_snapshot_exportable_after_image_edits(store, tmp_path):
     ready_cards(store)
     for card in store.cards():
         store.edit_card(card["id"], approved=1)
-    store.update_image("p2-slide", reveal="all")
-    with pytest.raises(ValueError, match="fortsetzen"):
-        export_deck(store, tmp_path / "stale.apkg")
+    store.update_image("p2-slide", reveal="one")
+    assert store.cards()[0]["slide_state"] == "pending"
+    assert not any(c["approved"] for c in store.cards())
+    assert export_deck(store, tmp_path / "pending.apkg") == 3
+
+
+@pytest.mark.parametrize("state", ["pending", "failed", "running", "complete"])
+def test_export_during_generation_uses_saved_cards_regardless_of_flags(store, tmp_path, state):
+    ready_cards(store)
+    run_id = store.start_run("generate")
+    store.db.execute("UPDATE slides SET state=?", (state,))
+    assert export_deck(store, tmp_path / "during.apkg") == 3
+    assert store.active()
+    assert store.rows("SELECT state FROM slides")[0]["state"] == state
+    store.stop_run(run_id)
+
+
+@pytest.mark.parametrize("fields", [{"grouping": "related"}, {"instruction": "Phasen gruppieren"}, {"boxes": []}])
+def test_image_edits_retain_renderable_cards_until_replacement(store, tmp_path, fields):
+    ready_cards(store)
+    before = store.cards()
+    store.update_image("p2-slide", **fields)
+    assert store.rows("SELECT boxes FROM images")[0]["boxes"] == "[]"
+    assert export_deck(store, tmp_path / "retained.apkg") == 3
+    assert [c["boxes"] for c in store.cards()] == [c["boxes"] for c in before]
+    reopened = Store(store.root)
+    assert export_deck(reopened, tmp_path / "reopened.apkg") == 3
+    reopened.close()
+
+
+def test_worker_box_checkpoint_does_not_change_old_card_rendering(store, tmp_path):
+    ready_cards(store)
+    before = store.cards()
+    store.update_image("p2-slide", grouping="related")
+    run_id = store.start_run("generate")
+    with store.transaction("checkpoint", run_id=run_id):
+        save_boxes(store, "p2-slide", {"boxes": [box("Andere Antwort")],
+                                     "context": "Neuer Kontext", "excluded_facts": []})
+    assert [c["boxes"] for c in store.cards()] == [c["boxes"] for c in before]
+    destination = tmp_path / "checkpoint.apkg"
+    assert export_deck(store, destination) == 3
+    notes, _, _, _ = read_package(destination, tmp_path)
+    assert all("Neuer Kontext" not in fields for _, fields in notes)
+    with store.transaction("replacement", run_id=run_id):
+        store.db.execute("DELETE FROM cards WHERE slide_id=2")
+        insert_card(store, box("Andere Antwort"), 2, "occlusion", "p2-slide", 0)
+    assert store.cards()[0]["context"] == "Neuer Kontext"
+    assert len(store.rows("SELECT * FROM card_image_snapshots")) == 1
+    store.stop_run(run_id)
 
 
 def test_both_reveal_modes_pixel_correct(tmp_path):
@@ -93,10 +136,19 @@ def test_excluded_cards_not_exported_and_unchanged_file_on_failure(store, tmp_pa
     dest = tmp_path / "lecture.apkg"
     assert export_deck(store, dest) == 2
     before = dest.read_bytes()
-    store.update_image("p2-slide", grouping="related")
+    store.edit_card(text["id"], included=1, answer="")
     with pytest.raises(ValueError):
         export_deck(store, dest)
     assert dest.read_bytes() == before
+
+
+def test_no_cards_or_excluded_slide_still_cannot_export(store, tmp_path):
+    with pytest.raises(ValueError, match="Keine Karten"):
+        export_deck(store, tmp_path / "empty.apkg")
+    ready_cards(store)
+    store.skip_slide(2, True)
+    with pytest.raises(ValueError, match="Keine Karten"):
+        export_deck(store, tmp_path / "excluded.apkg")
 
 
 def test_text_with_picture_embeds_only_on_selected_side(store, tmp_path):

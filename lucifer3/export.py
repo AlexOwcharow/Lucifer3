@@ -62,15 +62,11 @@ def card_images(store, card):
 
 
 def export_deck(store, destination: Path):
-    if store.active():
-        raise ValueError("Generation zuerst stoppen.")
+    # One SELECT captures the currently saved cards and their image settings,
+    # even while a worker atomically publishes newer generation results.
     cards = [c for c in store.cards() if c["included"] and not c["skipped"]]
     if not cards:
         raise ValueError("Keine Karten zum Exportieren.")
-    if any(c["slide_state"] != "complete" for c in cards):
-        raise ValueError("Geänderte/unterbrochene Folien zuerst fortsetzen; alte Karten sind nicht exportierbar.")
-    if any(not c["approved"] for c in cards):
-        raise ValueError("Alle eingeschlossenen Karten zuerst prüfen und freigeben.")
     deck_id = int(store.meta("uuid", store.root.name)[:8], 16) % (1 << 30) + (1 << 30)
     deck = genanki.Deck(deck_id, store.meta("name", "Lucifer 3"))
     media = set()

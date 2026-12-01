@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
+    QFileDialog,
     QLabel,
     QMessageBox,
     QStyle,
@@ -170,6 +171,7 @@ def test_settings_popup_options_are_not_clipped(qapp, tmp_path, monkeypatch):
 
 def review_window(tmp_path):
     store = Store(tmp_path / "projects/review")
+    store.set_meta("name", "Vorlesung")
     add_slide(store, 2)
     store.update_image("p2-slide", selected=1, boxes=[box(), {**box("Axon"), "x": 0.6}], context="Anatomie eines Neurons")
     insert_card(store, box(), 2, "occlusion", "p2-slide", 0)
@@ -211,6 +213,103 @@ def test_review_approval_advances_and_unapproved_filter_removes(qapp, tmp_path):
     assert not window.current_card["approved"]
     window.approve_current()
     assert not window.card_data and window.current_card is None
+    window.close()
+
+
+def test_excluded_card_is_done_and_leaves_review_queue_without_false_approval(qapp, tmp_path):
+    window = review_window(tmp_path)
+    window.card_filter.setCurrentIndex(1)
+    first = window.current_card["id"]
+    window.included.setChecked(False)
+    assert window.cards_list.count() == 2
+    excluded = next(c for c in window.store.cards() if c["id"] == first)
+    assert not excluded["approved"] and not excluded["included"]
+    assert "✓" in window.card_label(excluded) and "erledigt · ausgeschlossen" in window.card_label(excluded)
+    window.card_filter.setCurrentIndex(0)
+    window.cards_list.setCurrentRow(next(i for i, c in enumerate(window.card_data) if c["id"] == first))
+    assert window.approved.text() == "Erledigt · ausgeschlossen"
+    assert not window.approved.isEnabled()
+    window.included.setChecked(True)
+    window.card_filter.setCurrentIndex(1)
+    assert window.cards_list.count() == 3
+    window.store.skip_slide(2, True)
+    window.refresh()
+    assert window.cards_list.count() == 0
+    window.close()
+
+
+def test_slide_done_toggle_and_pending_card_approval_without_generation(qapp, tmp_path):
+    window = review_window(tmp_path)
+    window.store.update_image("p2-slide", reveal="one")
+    window.refresh_cards()
+    assert not window.slide_complete.isChecked()
+    assert "offen" in window.slides_list.item(0).text()
+    assert window.approved.isEnabled()
+    assert "exportierbar" in window.card_status.text()
+    first = window.current_card["id"]
+    window.approved.setChecked(True)
+    before = window.store.cards()
+    window.slide_complete.setChecked(True)
+    assert all(c["slide_state"] == "complete" for c in window.store.cards())
+    assert [c["id"] for c in before] == [c["id"] for c in window.store.cards()]
+    assert next(c for c in window.store.cards() if c["id"] == first)["approved"]
+    window.slide_complete.setChecked(False)
+    assert all(c["slide_state"] == "pending" and not c["approved"] for c in window.store.cards())
+    window.close()
+
+
+def test_ui_export_available_during_generation_with_nonblocking_review_warning(qapp, tmp_path, monkeypatch):
+    window = review_window(tmp_path)
+    destination = tmp_path / "during.apkg"
+    window.store.set_meta("uuid", "ab12" * 8)
+    window.store.set_meta("name", "Vorlesung")
+    run_id = window.store.start_run("generate")
+    window.store.db.execute("UPDATE slides SET state='running'")
+    monkeypatch.setattr(window, "busy", lambda: True)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(destination), ""))
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: warnings.append(a) or QMessageBox.StandardButton.Yes)
+    window.update_enabled()
+    assert window.export_button.isEnabled()
+    window.export_clicked()
+    assert destination.exists() and window.store.active()
+    assert len(warnings) == 1
+    assert "3 von 3" in warnings[0][2]
+    assert warnings[0][4] == QMessageBox.StandardButton.No
+    window.store.stop_run(run_id)
+    monkeypatch.setattr(window, "busy", lambda: False)
+    window.close()
+
+
+@pytest.mark.parametrize("proceed", [False, True])
+def test_export_warning_counts_only_included_unapproved_cards_and_can_cancel(qapp, tmp_path, monkeypatch, proceed):
+    window = review_window(tmp_path)
+    cards = window.store.cards()
+    window.store.edit_card(cards[0]["id"], approved=1)
+    window.store.edit_card(cards[1]["id"], included=0)
+    warnings, dialogs, exports = [], [], []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: warnings.append(a[2]) or (
+        QMessageBox.StandardButton.Yes if proceed else QMessageBox.StandardButton.No))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: dialogs.append(True) or (str(tmp_path / "deck.apkg"), ""))
+    monkeypatch.setattr("lucifer3.ui.export_deck", lambda *a: exports.append(True) or 2)
+    window.export_clicked()
+    assert len(warnings) == 1 and "1 von 2" in warnings[0]
+    assert len(dialogs) == len(exports) == int(proceed)
+    window.close()
+
+
+def test_export_no_review_warning_when_remaining_cards_approved_or_excluded(qapp, tmp_path, monkeypatch):
+    window = review_window(tmp_path)
+    cards = window.store.cards()
+    window.store.edit_card(cards[0]["id"], approved=1)
+    window.store.edit_card(cards[1]["id"], approved=1)
+    window.store.edit_card(cards[2]["id"], included=0)
+    add_slide(window.store, 3)
+    insert_card(window.store, {"question": "Ausgeschlossen?", "answer": "Ja", "evidence": "Beleg"}, 3, "text")
+    window.store.skip_slide(3, True)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("Nothing included remains unreviewed"))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: ("", ""))
+    window.export_clicked()
     window.close()
 
 

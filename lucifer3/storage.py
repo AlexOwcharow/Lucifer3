@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS cards (
  evidence TEXT NOT NULL, image_id TEXT REFERENCES images(id), image_side TEXT NOT NULL DEFAULT 'back',
  target INTEGER,
  approved INTEGER NOT NULL DEFAULT 0, included INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS card_image_snapshots (
+ card_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+ boxes TEXT NOT NULL, reveal TEXT NOT NULL, context TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs (
  id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL,
  started REAL NOT NULL, ended REAL, error TEXT NOT NULL DEFAULT '');
@@ -185,6 +188,14 @@ class Store:
         self.db.execute("UPDATE slides SET state='pending',revision=revision+1,error='' WHERE id=?", (slide_id,))
         self.db.execute("UPDATE cards SET approved=0 WHERE slide_id=?", (slide_id,))
 
+    def _snapshot_image_cards(self, image, replace=False):
+        boxes = json.loads(image["boxes"])
+        conflict = "REPLACE" if replace else "IGNORE"
+        self.db.execute(f"""INSERT OR {conflict} INTO card_image_snapshots(card_id,boxes,reveal,context)
+                           SELECT id,?,?,? FROM cards
+                           WHERE image_id=? AND kind='occlusion' AND target>=0 AND target<?""",
+                        (image["boxes"], image["reveal"], image["context"], image["id"], len(boxes)))
+
     def update_image(self, image_id, **fields):
         allowed = {"selected", "grouping", "reveal", "instruction", "boxes", "context", "exclusions"}
         if not fields or not fields.keys() <= allowed:
@@ -195,8 +206,14 @@ class Store:
             for key in ("boxes", "exclusions"):
                 if key in fields and not isinstance(fields[key], str):
                     fields[key] = json.dumps(fields[key], ensure_ascii=False)
-            # Modes/selection regenerate semantics; box/context edits rebuild IO cards,
-            # and mark text cards stale so exclusions are re-applied before export.
+            if all(fields[key] == image[key] for key in fields):
+                return
+            # Retain renderable old cards when new generation settings clear boxes
+            # or a manual edit removes their target. This additive table also works
+            # for existing v2 projects without rewriting their cards.
+            self._snapshot_image_cards(image)
+            # Modes/selection change generation semantics; manual edits update
+            # render settings. Mark pending so generation can re-apply exclusions.
             if (("grouping" in fields and fields["grouping"] != image["grouping"])
                     or ("instruction" in fields and fields["instruction"] != image["instruction"])):
                 fields.setdefault("boxes", "[]")
@@ -211,24 +228,42 @@ class Store:
                                     (image["slide_id"],))
             assignments = ",".join(f"{key}=?" for key in fields)
             self.db.execute(f"UPDATE images SET {assignments} WHERE id=?", (*fields.values(), image_id))
+            # Manual edits immediately update existing cards when their targets
+            # still exist. Cleared/deleted targets keep the previous snapshot.
+            updated = self.rows("SELECT * FROM images WHERE id=?", (image_id,))[0]
+            self._snapshot_image_cards(updated, replace=True)
             self.invalidate_slide(image["slide_id"])
 
     def use_all(self):
         with self.transaction("use-all"):
             self._editable()
             for slide in self.rows("SELECT id FROM slides WHERE skipped=0"):
-                images = self.rows("SELECT id,kind FROM images WHERE slide_id=?", (slide["id"],))
+                images = self.rows("SELECT id,kind,selected FROM images WHERE slide_id=?", (slide["id"],))
                 has_embedded = any(i["kind"] == "embedded" for i in images)
+                changed = False
                 for image in images:
                     selected = image["kind"] == "embedded" if has_embedded else True
-                    self.db.execute("UPDATE images SET selected=? WHERE id=?", (int(selected), image["id"]))
-                self.invalidate_slide(slide["id"])
+                    if image["selected"] != int(selected):
+                        self.db.execute("UPDATE images SET selected=? WHERE id=?", (int(selected), image["id"]))
+                        changed = True
+                if changed:
+                    self.invalidate_slide(slide["id"])
 
     def skip_slide(self, slide_id, skipped):
         with self.transaction("skip-slide", slide_id):
             self._editable()
             self.db.execute("UPDATE slides SET skipped=? WHERE id=?", (int(skipped), slide_id))
-            self.invalidate_slide(slide_id)
+
+    def set_slide_complete(self, slide_id, complete):
+        """Accept existing results, or schedule regeneration, without replacing cards."""
+        with self.transaction("slide-status", slide_id):
+            self._editable()
+            if not self.rows("SELECT id FROM slides WHERE id=?", (slide_id,)):
+                raise ValueError("Unbekannte Folie.")
+            if complete:
+                self.db.execute("UPDATE slides SET state='complete',error='' WHERE id=?", (slide_id,))
+            else:
+                self.invalidate_slide(slide_id)
 
     def edit_card(self, card_id, **fields):
         if not fields or not fields.keys() <= {"question", "answer", "approved", "included"}:
@@ -239,9 +274,6 @@ class Store:
             if fields.get("approved"):
                 from lucifer3.provider import validate_card
                 validate_card(card, require_question=card["kind"] != "occlusion")
-                slide = self.rows("SELECT state,skipped FROM slides WHERE id=?", (card["slide_id"],))[0]
-                if slide["state"] != "complete" or slide["skipped"]:
-                    raise ValueError("Veraltete oder ausgeschlossene Karten sind nicht freigebbar.")
             if "question" in fields or "answer" in fields:
                 fields["approved"] = 0
                 if card["kind"] == "occlusion":
@@ -253,10 +285,30 @@ class Store:
                                 boxes[card["target"]][key] = fields[key]
                         self.db.execute("UPDATE images SET boxes=? WHERE id=?",
                                         (json.dumps(boxes, ensure_ascii=False), card["image_id"]))
+                    snapshot = self.rows("SELECT boxes FROM card_image_snapshots WHERE card_id=?", (card_id,))
+                    if snapshot:
+                        boxes = json.loads(snapshot[0]["boxes"])
+                        if card["target"] is not None and 0 <= card["target"] < len(boxes):
+                            for key in ("question", "answer"):
+                                if key in fields:
+                                    boxes[card["target"]][key] = fields[key]
+                            self.db.execute("UPDATE card_image_snapshots SET boxes=? WHERE card_id=?",
+                                            (json.dumps(boxes, ensure_ascii=False), card_id))
             sql = ",".join(f"{key}=?" for key in fields)
             self.db.execute(f"UPDATE cards SET {sql} WHERE id=?", (*fields.values(), card_id))
 
     def cards(self):
-        return self.rows("""SELECT c.*,s.state AS slide_state,s.skipped,i.path AS image_path,
-                           i.boxes,i.reveal,i.context FROM cards c JOIN slides s ON s.id=c.slide_id
-                           LEFT JOIN images i ON i.id=c.image_id ORDER BY c.slide_id,c.kind,c.rowid""")
+        cards = self.rows("""SELECT c.*,s.state AS slide_state,s.skipped,i.path AS image_path,
+                            i.boxes,i.reveal,i.context,b.boxes AS saved_boxes,
+                            b.reveal AS saved_reveal,b.context AS saved_context
+                            FROM cards c JOIN slides s ON s.id=c.slide_id
+                            LEFT JOIN images i ON i.id=c.image_id
+                            LEFT JOIN card_image_snapshots b ON b.card_id=c.id
+                            ORDER BY c.slide_id,c.kind,c.rowid""")
+        for card in cards:
+            if card["kind"] == "occlusion" and card["saved_boxes"] is not None:
+                for field in ("boxes", "reveal", "context"):
+                    card[field] = card[f"saved_{field}"]
+            for field in ("boxes", "reveal", "context"):
+                del card[f"saved_{field}"]
+        return cards

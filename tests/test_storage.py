@@ -86,8 +86,48 @@ def test_card_edits_keep_guid_clear_approval_and_update_box(store):
     assert card["id"] == cid and not card["approved"] and card["answer"] == "Axon"
     assert json.loads(card["boxes"])[0]["answer"] == "Axon"
     store.update_image("p2-slide", grouping="all")
-    with pytest.raises(ValueError):
-        store.edit_card(cid, approved=1)
+    store.edit_card(cid, approved=1)
+    assert store.cards()[0]["approved"]
+    assert store.cards()[0]["slide_state"] == "pending"
+
+
+def test_slide_status_can_be_restored_without_replacing_cards_and_survives_reopen(store):
+    add_slide(store, 2)
+    insert_card(store, {"question": "Was ist ATP?", "answer": "Energieträger", "evidence": "ATP"}, 2, "text")
+    store.set_slide_complete(2, True)
+    card = store.cards()[0]
+    store.edit_card(card["id"], approved=1)
+    before = store.cards()
+    store.skip_slide(2, True)
+    store.skip_slide(2, False)
+    assert store.cards() == before
+    store.set_slide_complete(2, False)
+    assert store.cards()[0]["slide_state"] == "pending"
+    assert not store.cards()[0]["approved"]
+    pending = store.cards()[0]
+    store.set_slide_complete(2, True)
+    assert store.cards()[0] == {**pending, "slide_state": "complete"}
+    reopened = Store(store.root)
+    assert reopened.cards() == store.cards()
+    reopened.close()
+
+
+def test_noop_image_edits_preserve_done_and_approval(store):
+    add_slide(store, 2)
+    insert_card(store, {"question": "Was ist ATP?", "answer": "Energieträger", "evidence": "ATP"}, 2, "text")
+    store.set_slide_complete(2, True)
+    store.edit_card(store.cards()[0]["id"], approved=1)
+    before = store.cards()
+    store.update_image("p2-slide", reveal="all", selected=0)
+    assert store.cards() == before
+
+
+def test_slide_status_locked_during_run(store):
+    add_slide(store, 2)
+    run_id = store.start_run("generate")
+    with pytest.raises(RuntimeError):
+        store.set_slide_complete(2, True)
+    store.stop_run(run_id)
 
 
 def test_atomic_asset_is_complete_and_no_tmp_left(tmp_path):

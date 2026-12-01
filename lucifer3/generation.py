@@ -56,6 +56,9 @@ def insert_card(store, card, slide_id, kind, image_id=None, target=None, image_s
                         VALUES (?,?,?,?,?,?,?,?,?)""",
                      (cid, slide_id, kind, "" if kind == "occlusion" else card["question"].strip(), card["answer"].strip(),
                       card["evidence"].strip(), image_id, target, image_side))
+    if kind == "occlusion":
+        store.db.execute("""INSERT OR IGNORE INTO card_image_snapshots(card_id,boxes,reveal,context)
+                            SELECT ?,boxes,reveal,context FROM images WHERE id=?""", (cid, image_id))
 
 
 async def generate_slide(store: Store, run_id, provider, slide):
